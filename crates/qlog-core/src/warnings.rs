@@ -1,0 +1,183 @@
+//! Conformance warnings (spec §9.2): grouped by kind, each with a count and the
+//! first few byte offsets, never one entry per event.
+
+use std::collections::BTreeMap;
+
+/// How many byte offsets are kept per warning kind.
+pub const MAX_OFFSETS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WarningKind {
+    /// `serialization_format` missing or not matching the detected format.
+    SerializationFormat,
+    /// `traces` is not an array, or one of its entries is not an object; skipped.
+    MalformedTraces,
+    /// A trace field (`title`, `description`, `vantage_point`, `common_fields`,
+    /// `event_schemas`, `events`) has the wrong type; it was treated as absent.
+    MalformedTraceField,
+    /// A `common_fields` entry read by the viewer has the wrong type; ignored.
+    MalformedCommonField,
+    /// Trace `event_schemas` missing or `[]`.
+    EventSchemasMissing,
+    /// A trace without `events` that is not a `TraceError`.
+    EventsMissing,
+    /// An event that is not an object, or whose head fields have the wrong
+    /// type; it was skipped.
+    MalformedEvent,
+    /// An event without a numeric `time`; it was skipped.
+    EventMissingTime,
+    /// An event without `name`; it was skipped.
+    EventMissingName,
+    /// An event without `data`; it was kept.
+    EventMissingData,
+    /// `clock_type` `"monotonic"` with an epoch other than `"unknown"`.
+    MonotonicEpoch,
+    /// An unknown `time_format` value; treated as `relative_to_epoch`.
+    UnknownTimeFormat,
+    /// A per-event `reference_time` that could not be reconciled with the trace's.
+    ReferenceTimeMismatch,
+    /// Events not in time order, including negative deltas.
+    NotTimeOrdered,
+    /// More than 65,535 distinct event names in one trace.
+    TooManyNames,
+}
+
+impl WarningKind {
+    /// One-line description shown in the warnings panel.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SerializationFormat => {
+                "serialization_format is missing or does not match the file format"
+            }
+            Self::MalformedTraces => {
+                "traces is not an array, or an entry of it is not an object; skipped"
+            }
+            Self::MalformedTraceField => "a trace field has the wrong type; treated as absent",
+            Self::MalformedCommonField => "a common_fields entry has the wrong type; ignored",
+            Self::EventSchemasMissing => "event_schemas is missing or empty",
+            Self::EventsMissing => "trace has no events field",
+            Self::MalformedEvent => {
+                "event is not an object or has a head field of the wrong type; skipped"
+            }
+            Self::EventMissingTime => "event has no numeric time; skipped",
+            Self::EventMissingName => "event has no name; skipped",
+            Self::EventMissingData => "event has no data",
+            Self::MonotonicEpoch => "monotonic clock_type with an epoch other than \"unknown\"",
+            Self::UnknownTimeFormat => "unknown time_format; treated as relative_to_epoch",
+            Self::ReferenceTimeMismatch => {
+                "per-event reference_time differs from the trace's and cannot be converted"
+            }
+            Self::NotTimeOrdered => "events are not in time order; sorted (stable)",
+            Self::TooManyNames => "more than 65,535 distinct event names; the rest share one entry",
+        }
+    }
+
+    /// The draft rule (or spec limit) the warning relies on.
+    pub fn rule(self) -> &'static str {
+        match self {
+            Self::SerializationFormat => "main-schema-15 §3",
+            Self::MalformedTraces => "main-schema-15 §4",
+            Self::MalformedTraceField => "main-schema-15 §4.2, §5.1",
+            Self::MalformedCommonField => "main-schema-15 §7.5",
+            Self::EventSchemasMissing => "main-schema-15 §4.2, §5.1",
+            Self::EventsMissing => "main-schema-15 §4.2",
+            Self::MalformedEvent
+            | Self::EventMissingTime
+            | Self::EventMissingName
+            | Self::EventMissingData => "main-schema-15 §7",
+            Self::MonotonicEpoch
+            | Self::UnknownTimeFormat
+            | Self::ReferenceTimeMismatch
+            | Self::NotTimeOrdered => "main-schema-15 §7.1",
+            Self::TooManyNames => "viewer limit (u16 name ids)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WarningEntry {
+    pub count: u64,
+    /// Byte offsets in the file of the first [`MAX_OFFSETS`] occurrences.
+    pub offsets: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Warnings {
+    map: BTreeMap<WarningKind, WarningEntry>,
+}
+
+impl Warnings {
+    pub fn add(&mut self, kind: WarningKind, offset: Option<u64>) {
+        let entry = self.map.entry(kind).or_default();
+        entry.count += 1;
+        if let Some(off) = offset
+            && entry.offsets.len() < MAX_OFFSETS
+        {
+            entry.offsets.push(off);
+        }
+    }
+
+    pub fn count(&self, kind: WarningKind) -> u64 {
+        self.map.get(&kind).map_or(0, |e| e.count)
+    }
+
+    /// Total number of occurrences over all kinds.
+    pub fn total(&self) -> u64 {
+        self.map.values().map(|e| e.count).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (WarningKind, &WarningEntry)> {
+        self.map.iter().map(|(k, e)| (*k, e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_keeps_first_offsets() {
+        let mut w = Warnings::default();
+        for i in 0..20 {
+            w.add(WarningKind::EventMissingData, Some(i * 10));
+        }
+        w.add(WarningKind::SerializationFormat, None);
+        assert_eq!(w.count(WarningKind::EventMissingData), 20);
+        assert_eq!(w.count(WarningKind::NotTimeOrdered), 0);
+        assert_eq!(w.total(), 21);
+        let (_, e) = w
+            .iter()
+            .find(|(k, _)| *k == WarningKind::EventMissingData)
+            .unwrap();
+        assert_eq!(e.offsets, vec![0, 10, 20, 30, 40, 50, 60, 70]);
+    }
+
+    #[test]
+    fn every_kind_cites_a_rule() {
+        use WarningKind::*;
+        for k in [
+            SerializationFormat,
+            MalformedTraces,
+            MalformedTraceField,
+            MalformedCommonField,
+            EventSchemasMissing,
+            EventsMissing,
+            MalformedEvent,
+            EventMissingTime,
+            EventMissingName,
+            EventMissingData,
+            MonotonicEpoch,
+            UnknownTimeFormat,
+            ReferenceTimeMismatch,
+            NotTimeOrdered,
+            TooManyNames,
+        ] {
+            assert!(!k.message().is_empty());
+            assert!(!k.rule().is_empty());
+        }
+    }
+}

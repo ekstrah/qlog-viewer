@@ -2,6 +2,9 @@
 //! qlog drafts. No GUI dependencies.
 
 pub mod num;
+pub mod warnings;
+
+pub use warnings::{WarningKind, Warnings};
 
 /// The draft revisions this build follows (spec §2). Keep in step with README.md.
 pub const TARGETED_DRAFTS: &[(&str, &str)] = &[
