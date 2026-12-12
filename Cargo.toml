@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/qlog-core", "crates/qlog-viewer"]
+resolver = "3"
