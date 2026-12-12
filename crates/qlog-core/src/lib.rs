@@ -1,6 +1,8 @@
 //! qlog-core: loading and indexing qlog files written to the current IETF
 //! qlog drafts. No GUI dependencies.
 
+pub mod num;
+
 /// The draft revisions this build follows (spec §2). Keep in step with README.md.
 pub const TARGETED_DRAFTS: &[(&str, &str)] = &[
     ("draft-ietf-quic-qlog-main-schema", "15"),
