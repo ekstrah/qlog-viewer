@@ -532,17 +532,22 @@ mod tests {
 
     #[test]
     fn out_of_order_events_get_a_stable_sort_and_one_warning() {
-        let heads = [
+        let mut heads = [
             head(Some(5.0), Some("a")),
             head(Some(1.0), Some("b")),
             head(Some(5.0), Some("c")),
             head(Some(1.0), Some("d")),
         ];
+        heads[0].path_id = Some(Uint32(0));
+        heads[1].path_id = Some(Uint32(7));
         let (b, w) = build(&heads, &Default::default());
         assert_eq!(b.index.time_ms, vec![1.0, 1.0, 5.0, 5.0]);
         let names: Vec<_> = (0..4).map(|r| b.index.name(r)).collect();
         assert_eq!(names, vec!["b", "d", "a", "c"]);
         assert_eq!(b.index.offset, vec![100, 300, 0, 200]);
+        // The path_id column and its presence bits move with their events.
+        let paths: Vec<_> = (0..4).map(|r| b.index.path_id(r)).collect();
+        assert_eq!(paths, vec![Some(7), None, Some(0), None]);
         assert_eq!(w.count(WarningKind::NotTimeOrdered), 1);
     }
 
