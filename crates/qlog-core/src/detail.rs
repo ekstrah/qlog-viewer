@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::num::Uint64;
+use crate::quic;
 
 /// The most text the detail panel shows for one event. An event can be
 /// megabytes long (a large `raw.data`), and the panel lays out all of its
@@ -58,18 +59,9 @@ fn uint(v: Option<&Value>) -> Option<u64> {
 }
 
 /// RawInfo length (main-schema-15 §10): `length`, else derived from `data` as
-/// hex digits / 2 (§11.4). `data` that is not a hexstring (`([0-9a-f]{2})*`,
-/// Figure 1) gives no length.
+/// hex digits / 2 (§11.4). `data` that is not a hexstring gives no length.
 fn raw_length(raw: &Value) -> Option<u64> {
-    if let Some(len) = uint(raw.get("length")) {
-        return Some(len);
-    }
-    let hex = raw.get("data")?.as_str()?;
-    let valid = hex.len().is_multiple_of(2)
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    valid.then_some(hex.len() as u64 / 2)
+    uint(raw.get("length")).or_else(|| raw.get("data")?.as_str().and_then(quic::hex_len))
 }
 
 /// quic-events-14 §5.5, Figure 14 (QUICPacketSent) and §5.6 (QUICPacketReceived):

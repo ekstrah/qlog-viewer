@@ -7,6 +7,7 @@ pub mod filter;
 pub mod head;
 pub mod index;
 pub mod num;
+pub mod quic;
 mod seq;
 pub mod synth;
 pub mod trace;
