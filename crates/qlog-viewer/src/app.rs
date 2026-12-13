@@ -50,6 +50,9 @@ pub struct App {
     selection: Option<Selection>,
     list: Option<EventList>,
     detail: Detail,
+    /// The event row the detail panel last built, so a raw snippet is not
+    /// replaced until the selection changes.
+    shown_row: Option<u32>,
     show_about: bool,
 }
 
@@ -63,6 +66,7 @@ impl App {
             selection: None,
             list: None,
             detail: Detail::None,
+            shown_row: None,
             show_about: false,
         };
         for p in paths {
@@ -116,6 +120,7 @@ impl App {
         }
         self.selection = Some(sel);
         self.detail = Detail::None;
+        self.shown_row = None;
         self.list = self
             .selected_trace()
             .map(|(_, t)| EventList::new(t, sel.group));
@@ -210,6 +215,7 @@ impl App {
             self.selection = None;
             self.list = None;
             self.detail = Detail::None;
+            self.shown_row = None;
         } else if let Some(sel) = clicked {
             self.select(sel);
         }
@@ -345,13 +351,13 @@ impl App {
 
     fn detail_ui(&mut self, ui: &mut egui::Ui) {
         let selected = self.list.as_ref().and_then(|l| l.selected);
-        if let Some(row) = selected
-            && !matches!(self.detail, Detail::Event { row: r, .. } if r == row)
+        if let Some(row) = row_to_show(selected, self.shown_row)
             && let Some((file, t)) = self.selected_trace()
         {
             let text = qlog_core::detail::pretty(file.event_bytes(t, row as usize));
             self.detail = Detail::Event { row, text };
         }
+        self.shown_row = selected;
         let (title, text) = match &self.detail {
             Detail::None => {
                 ui.label("Select an event to see its JSON.");
@@ -404,6 +410,13 @@ impl App {
                 ui.label("Older qlog versions (0.3/0.4) are not supported.");
             });
     }
+}
+
+/// The row whose JSON the detail panel must build now: the selected row, but
+/// only when it differs from the row the panel last showed. A raw snippet
+/// opened from a warning therefore stays until the user selects another row.
+fn row_to_show(selected: Option<u32>, shown: Option<u32>) -> Option<u32> {
+    selected.filter(|_| selected != shown)
 }
 
 /// A file's name for labels; non-UTF-8 names are shown lossily (spec §3.5).
@@ -478,5 +491,20 @@ impl eframe::App for App {
             }
         });
         self.about_ui(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_rebuilds_only_on_a_new_selection() {
+        assert_eq!(row_to_show(Some(3), None), Some(3));
+        assert_eq!(row_to_show(Some(4), Some(3)), Some(4));
+        // Same row as last shown: keep whatever the panel shows (it may be a raw snippet).
+        assert_eq!(row_to_show(Some(3), Some(3)), None);
+        assert_eq!(row_to_show(None, Some(3)), None);
+        assert_eq!(row_to_show(None, None), None);
     }
 }
