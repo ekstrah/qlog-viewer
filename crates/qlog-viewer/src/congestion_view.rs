@@ -49,7 +49,8 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             d.unplaced_losses
         ));
     }
-    let link = Id::unique("qlog-viewer congestion x axis");
+    let key = data_key(d);
+    let link = Id::unique(("qlog-viewer congestion x axis", key));
     let gap = ui.spacing().item_spacing.y;
     let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
     let end = d.end_ms.max(1e-3);
@@ -60,6 +61,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             .map(|r| r[1])
             .fold(0.0, f64::max);
         Plot::new(id)
+            .id(plot_id(id, key))
             .height(height)
             .link_axis(link, [true, false])
             .link_cursor(link, [true, false])
@@ -139,6 +141,31 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         }
     });
     clicked
+}
+
+/// Identifies a dataset by its content. The plots' ids and the x link group
+/// are salted with it, so a different dataset gets fresh plot memory and opens
+/// at its default bounds, while the same one keeps its zoom.
+fn data_key(d: &CongestionData) -> Id {
+    let series = [
+        &d.sent,
+        &d.acked,
+        &d.lost,
+        &d.lost_mtu,
+        &d.cwnd,
+        &d.bytes_in_flight,
+        &d.ssthresh,
+        &d.min_rtt,
+        &d.smoothed_rtt,
+        &d.latest_rtt,
+        &d.rtt_variance,
+    ];
+    Id::unique((d.end_ms.to_bits(), series.map(Series::len), d.states.len()))
+}
+
+/// The id of the plot called `name` for the dataset with `key`.
+fn plot_id(name: &str, key: Id) -> Id {
+    Id::unique(("qlog-viewer congestion plot", name, key))
 }
 
 /// The visible x range and the most points to draw: two per pixel column,
@@ -283,5 +310,48 @@ mod tests {
         assert!(at(layer()) > at(LayerId::background()), "{order:?}");
         // Background, three plots with their axes, legends, markers and lines.
         assert!(shapes > 30, "{shapes} shapes on the view's layer");
+    }
+
+    fn run(ctx: &egui::Context, d: &CongestionData) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(ui, d);
+                });
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_new_dataset_opens_at_its_default_bounds() {
+        let a = data();
+        let mut b = data();
+        b.end_ms = a.end_ms * 3.0 + 7.0;
+        assert_ne!(data_key(&a), data_key(&b));
+        assert_eq!(data_key(&a), data_key(&data()));
+
+        let ctx = egui::Context::default();
+        run(&ctx, &a);
+        // Zoom A's data plot somewhere else.
+        let id_a = plot_id("congestion data", data_key(&a));
+        let mut mem = egui_plot::PlotMemory::load(&ctx, id_a).expect("A's plot has memory");
+        mem.auto_bounds = egui::Vec2b::FALSE;
+        mem.set_bounds(egui_plot::PlotBounds::from_min_max([5.0, 5.0], [6.0, 6.0]));
+        mem.store(&ctx, id_a);
+        run(&ctx, &b);
+        let id_b = plot_id("congestion data", data_key(&b));
+        assert_ne!(id_a, id_b);
+        let mem = egui_plot::PlotMemory::load(&ctx, id_b).expect("B's plot has memory");
+        let x = [mem.bounds().min()[0], mem.bounds().max()[0]];
+        assert_eq!(x[0], 0.0);
+        assert!((x[1] - b.end_ms).abs() < 1e-6, "{x:?} vs {}", b.end_ms);
     }
 }
