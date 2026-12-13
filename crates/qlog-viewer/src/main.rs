@@ -1,17 +1,12 @@
-//! qlog-viewer: a desktop viewer for qlog files written to the current IETF
-//! qlog drafts.
+//! qlog-viewer binary: parses arguments and starts the app.
 
-struct Placeholder;
+use std::path::PathBuf;
 
-impl eframe::App for Placeholder {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.label("qlog-viewer: nothing to show yet");
-        });
-    }
-}
+use qlog_viewer::app::App;
 
 fn main() -> eframe::Result {
+    // Paths are kept as OsString: non-UTF-8 names open exactly (spec §3.5).
+    let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("qlog-viewer")
@@ -21,6 +16,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "qlog-viewer",
         options,
-        Box::new(|_cc| Ok(Box::new(Placeholder))),
+        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, paths)))),
     )
 }
