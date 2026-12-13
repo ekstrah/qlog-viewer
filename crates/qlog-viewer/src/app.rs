@@ -280,6 +280,9 @@ impl App {
                 Ok(d) => Derived::Ready(Arc::new(d)),
                 Err(e) => Derived::Failed(e),
             };
+            // The warnings panel is drawn before the central panel, so it
+            // already showed this frame without the new warnings.
+            ctx.request_repaint();
         }
         Some(entry)
     }
@@ -938,6 +941,40 @@ mod tests {
         assert_eq!(file.traces.len(), 1);
         drop(app); // release the file mapping before deleting the file
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finishing_the_congestion_job_requests_a_repaint() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, vec![path]);
+        let start = std::time::Instant::now();
+        // Start the job, then wait for its own wake-up without polling it.
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            app.poll_loaders(&ctx);
+            if matches!(app.files[0].state, FileState::Loaded(_)) && app.selection.is_none() {
+                app.focus(0);
+                assert!(matches!(app.congestion(&ctx), Some(Derived::Running(_))));
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        while !ctx.has_requested_repaint() {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Frames consume the requests made so far (the first ones ask for
+        // more themselves, to settle layout).
+        for _ in 0..5 {
+            ctx.run_ui(Default::default(), |_| {})
+                .textures_delta
+                .clear();
+        }
+        assert!(!ctx.has_requested_repaint());
+        assert!(matches!(app.congestion(&ctx), Some(Derived::Ready(_))));
+        assert!(ctx.has_requested_repaint());
     }
 
     #[test]
