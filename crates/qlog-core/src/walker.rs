@@ -454,7 +454,12 @@ mod tests {
         let s = format!(r#"{{{HEADER} "traces": []}}"#);
         let p = parsed(&s);
         assert!(p.truncated);
-        let (_, e) = p.warnings.iter().next().unwrap();
+        assert_eq!(p.warnings.count(WarningKind::InvalidJson), 1);
+        let (_, e) = p
+            .warnings
+            .iter()
+            .find(|(k, _)| *k == WarningKind::InvalidJson)
+            .unwrap();
         assert_eq!(e.offsets, vec![s.find(r#""traces""#).unwrap() as u64]);
     }
 
