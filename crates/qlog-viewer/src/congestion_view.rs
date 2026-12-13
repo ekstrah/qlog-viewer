@@ -284,7 +284,7 @@ fn state_color(state: &str) -> Color32 {
 }
 
 #[cfg(test)]
-mod tests {
+mod view_tests {
     use super::*;
     use qlog_core::TraceEntry;
 
@@ -298,62 +298,6 @@ mod tests {
             panic!("TraceError")
         };
         qlog_core::congestion::derive(&f, t, 0)
-    }
-
-    #[test]
-    fn pick_takes_the_nearest_marker_within_the_radius() {
-        let sent = Series::new(vec![[0.0, 0.0], [10.0, 0.0]], vec![1, 2]);
-        let lost = Series::new(vec![[4.0, 0.0]], vec![9]);
-        let markers = [&sent, &lost];
-        // Screen distance = data distance here.
-        let at = |x: f64| move |p: [f64; 2]| (p[0] - x).abs() + p[1].abs();
-        assert_eq!(pick(&markers, -100.0, 100.0, at(3.0)), Some(9));
-        assert_eq!(pick(&markers, -100.0, 100.0, at(9.0)), Some(2));
-        // Nothing within CLICK_RADIUS.
-        assert_eq!(pick(&markers, -100.0, 100.0, at(30.0)), None);
-        // Only the window counts.
-        assert_eq!(pick(&markers, 5.0, 100.0, at(4.0)), Some(2));
-    }
-
-    #[test]
-    fn state_colors_are_stable_and_translucent() {
-        assert_eq!(state_color("recovery"), state_color("recovery"));
-        assert_ne!(state_color("recovery"), state_color("slow_start"));
-        assert!(state_color("65539").a() < 255);
-    }
-
-    #[test]
-    fn the_view_paints_on_its_own_layer() {
-        let d = data();
-        let ctx = egui::Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            )),
-            ..Default::default()
-        };
-        let mut shapes = 0;
-        let mut rect = egui::Rect::NOTHING;
-        // Two passes: egui_plot lays out on the first.
-        for _ in 0..2 {
-            let mut out = ctx.run_ui(input.clone(), |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    rect = show(ui, &d).0;
-                });
-                shapes = ui
-                    .ctx()
-                    .graphics(|g| g.get(layer()).map_or(0, |l| l.all_entries().len()));
-            });
-            out.textures_delta.clear();
-        }
-        assert!(rect.width() > 700.0 && rect.height() > 500.0, "{rect:?}");
-        // The view's layer paints after (above) the panels' background layer.
-        let order: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
-        let at = |l: LayerId| order.iter().position(|&x| x == l);
-        assert!(at(layer()) > at(LayerId::background()), "{order:?}");
-        // Background, three plots with their axes, legends, markers and lines.
-        assert!(shapes > 30, "{shapes} shapes on the view's layer");
     }
 
     fn run(ctx: &egui::Context, d: &CongestionData) {
@@ -434,5 +378,79 @@ mod tests {
             .map(|b| b.start_ms)
             .collect();
         assert_eq!(kept, [10.0, 20.4, 30.0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qlog_core::TraceEntry;
+
+    fn data() -> CongestionData {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/edge/congestion.qlog"
+        );
+        let f = qlog_core::open(std::path::Path::new(path), &Default::default()).unwrap();
+        let TraceEntry::Trace(t) = &f.traces[0] else {
+            panic!("TraceError")
+        };
+        qlog_core::congestion::derive(&f, t, 0)
+    }
+
+    #[test]
+    fn pick_takes_the_nearest_marker_within_the_radius() {
+        let sent = Series::new(vec![[0.0, 0.0], [10.0, 0.0]], vec![1, 2]);
+        let lost = Series::new(vec![[4.0, 0.0]], vec![9]);
+        let markers = [&sent, &lost];
+        // Screen distance = data distance here.
+        let at = |x: f64| move |p: [f64; 2]| (p[0] - x).abs() + p[1].abs();
+        assert_eq!(pick(&markers, -100.0, 100.0, at(3.0)), Some(9));
+        assert_eq!(pick(&markers, -100.0, 100.0, at(9.0)), Some(2));
+        // Nothing within CLICK_RADIUS.
+        assert_eq!(pick(&markers, -100.0, 100.0, at(30.0)), None);
+        // Only the window counts.
+        assert_eq!(pick(&markers, 5.0, 100.0, at(4.0)), Some(2));
+    }
+
+    #[test]
+    fn state_colors_are_stable_and_translucent() {
+        assert_eq!(state_color("recovery"), state_color("recovery"));
+        assert_ne!(state_color("recovery"), state_color("slow_start"));
+        assert!(state_color("65539").a() < 255);
+    }
+
+    #[test]
+    fn the_view_paints_on_its_own_layer() {
+        let d = data();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut shapes = 0;
+        let mut rect = egui::Rect::NOTHING;
+        // Two passes: egui_plot lays out on the first.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    rect = show(ui, &d).0;
+                });
+                shapes = ui
+                    .ctx()
+                    .graphics(|g| g.get(layer()).map_or(0, |l| l.all_entries().len()));
+            });
+            out.textures_delta.clear();
+        }
+        assert!(rect.width() > 700.0 && rect.height() > 500.0, "{rect:?}");
+        // The view's layer paints after (above) the panels' background layer.
+        let order: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
+        let at = |l: LayerId| order.iter().position(|&x| x == l);
+        assert!(at(layer()) > at(LayerId::background()), "{order:?}");
+        // Background, three plots with their axes, legends, markers and lines.
+        assert!(shapes > 30, "{shapes} shapes on the view's layer");
     }
 }
