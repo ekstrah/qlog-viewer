@@ -225,26 +225,31 @@ fn bytes_label(value: f64, step: f64, range_max: f64) -> String {
     if n == "0" { n } else { format!("{n} {name}") }
 }
 
-/// A byte count for the hover readout, with 3 significant digits.
+/// A byte count for the hover readout, with 3 significant digits. A value
+/// that rounds up to 1000 moves into the next unit.
 fn bytes_value(value: f64) -> String {
     if !value.is_finite() {
         return String::new();
     }
-    let (name, unit) = UNITS
+    let mut i = UNITS
         .iter()
-        .rev()
-        .find(|(_, u)| *u <= value.abs())
-        .copied()
-        .unwrap_or(UNITS[0]);
-    let x = value / unit;
-    let decimals = if x.abs() < 10.0 {
-        2
-    } else if x.abs() < 100.0 {
-        1
-    } else {
-        0
-    };
-    format!("{} {name}", trimmed(x, decimals))
+        .rposition(|(_, u)| *u <= value.abs())
+        .unwrap_or(0);
+    loop {
+        let x = value / UNITS[i].1;
+        let decimals = match x.abs() {
+            _ if i == 0 => 0, // bytes are whole
+            a if a < 9.995 => 2,
+            a if a < 99.95 => 1,
+            _ => 0,
+        };
+        let s = trimmed(x, decimals);
+        if s.trim_start_matches('-').len() >= 4 && !s.contains('.') && i + 1 < UNITS.len() {
+            i += 1;
+        } else {
+            return format!("{s} {}", UNITS[i].0);
+        }
+    }
 }
 
 /// The hover label of a byte plot: the series name if any, x in ms, y in
@@ -478,6 +483,16 @@ mod view_tests {
         assert_eq!(bytes_value(2_733_000_000.0), "2.73 GB");
         assert_eq!(bytes_value(999.0), "999 B");
         assert_eq!(bytes_value(1_500_000.0), "1.5 MB");
+    }
+
+    #[test]
+    fn a_rounded_readout_moves_into_the_next_unit() {
+        assert_eq!(bytes_value(999_700.0), "1 MB");
+        assert_eq!(bytes_value(999.7), "1 kB");
+        assert_eq!(bytes_value(999_600_000.0), "1 GB");
+        assert_eq!(bytes_value(-999_700.0), "-1 MB");
+        assert_eq!(bytes_value(0.0), "0 B");
+        assert_eq!(bytes_value(-0.2), "0 B");
     }
 
     #[test]
