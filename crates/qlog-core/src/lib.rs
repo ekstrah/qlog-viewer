@@ -2,9 +2,11 @@
 //! qlog drafts. No GUI dependencies.
 
 pub mod head;
+pub mod index;
 pub mod num;
 pub mod warnings;
 
+pub use index::EventIndex;
 pub use warnings::{WarningKind, Warnings};
 
 /// The draft revisions this build follows (spec §2). Keep in step with README.md.
