@@ -1,5 +1,5 @@
-//! The event list (spec §6.2): a virtual-scrolling table of one (trace, group)
-//! with name, time-range and path_id filters.
+//! The event list (spec §6.2): a virtual-scrolling table of one (trace, group),
+//! or all groups of a trace, with name, time-range and path_id filters.
 
 use egui_extras::{Column, TableBuilder};
 use qlog_core::filter::{self, EventFilter, PathFilter};
@@ -36,14 +36,26 @@ pub fn parse_range(from: &str, to: &str) -> Option<Option<(f64, f64)>> {
     Some((!unbounded).then_some((lo, hi)))
 }
 
+/// A group's display name (main-schema-15 §7.3): index 0 is the default
+/// group of events without a `group_id`; an explicit empty `group_id` is its
+/// own group (spec §3.4).
+pub fn group_name(trace: &Trace, group: u32) -> &str {
+    match trace.groups.get(group as usize).map(String::as_str) {
+        _ if group == 0 => "(no group_id)",
+        Some("") => "(empty group_id)",
+        Some(s) => s,
+        None => "?",
+    }
+}
+
 pub struct EventList {
     filter: EventFilter,
     rows: Vec<u32>,
     counts: Vec<u64>,
-    /// Name ids with events in this group, per namespace section.
+    /// Name ids with events in this group (or all groups), per namespace section.
     sections: Vec<(&'static str, Vec<usize>)>,
     paths: Vec<u32>,
-    /// Display times are relative to the group's first event (spec §5.6).
+    /// Display times are relative to the first event shown (spec §5.6).
     start: f64,
     time_from: String,
     time_to: String,
@@ -54,7 +66,7 @@ pub struct EventList {
 }
 
 impl EventList {
-    pub fn new(trace: &Trace, group: u32) -> Self {
+    pub fn new(trace: &Trace, group: Option<u32>) -> Self {
         let ix = &trace.events;
         let counts = filter::name_counts(ix, group);
         let sections = NAMESPACES
@@ -190,13 +202,18 @@ impl EventList {
     fn table_ui(&mut self, ui: &mut egui::Ui, file: &LoadedFile, trace: &Trace) {
         let ix = &trace.events;
         let row_height = ui.spacing().interact_size.y;
+        let with_group = self.filter.group.is_none();
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
             .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::initial(90.0).at_least(60.0))
-            .column(Column::initial(220.0).at_least(80.0))
+            .column(Column::initial(220.0).at_least(80.0));
+        if with_group {
+            table = table.column(Column::initial(120.0).at_least(60.0));
+        }
+        let mut table = table
             .column(Column::initial(60.0).at_least(40.0))
             .column(Column::remainder().at_least(100.0))
             .min_scrolled_height(0.0);
@@ -206,7 +223,8 @@ impl EventList {
         let mut clicked = None;
         table
             .header(row_height, |mut header| {
-                for title in ["time (ms)", "name", "path_id", "summary"] {
+                let titles = ["time (ms)", "name", "group", "path_id", "summary"];
+                for title in titles.into_iter().filter(|&t| with_group || t != "group") {
                     header.col(|ui| {
                         ui.strong(title);
                     });
@@ -222,6 +240,12 @@ impl EventList {
                     row.col(|ui| {
                         ui.add(egui::Label::new(ix.name(r)).truncate());
                     });
+                    if with_group {
+                        row.col(|ui| {
+                            let name = group_name(trace, ix.group[r]);
+                            ui.add(egui::Label::new(name).truncate());
+                        });
+                    }
                     row.col(|ui| {
                         if let Some(p) = ix.path_id(r) {
                             ui.label(p.to_string());
@@ -267,5 +291,17 @@ mod tests {
         assert_eq!(parse_range("", "20"), Some(Some((f64::NEG_INFINITY, 20.0))));
         assert_eq!(parse_range("x", "20"), None);
         assert_eq!(parse_range("inf", ""), None);
+    }
+
+    #[test]
+    fn group_names() {
+        let trace = Trace {
+            groups: vec![String::new(), String::new(), "conn-a".into()],
+            ..Default::default()
+        };
+        assert_eq!(group_name(&trace, 0), "(no group_id)");
+        assert_eq!(group_name(&trace, 1), "(empty group_id)");
+        assert_eq!(group_name(&trace, 2), "conn-a");
+        assert_eq!(group_name(&trace, 3), "?");
     }
 }

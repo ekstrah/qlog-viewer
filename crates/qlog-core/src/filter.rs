@@ -14,18 +14,18 @@ pub enum PathFilter {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventFilter {
-    /// The group shown (a trace's (trace, group) unit, spec §3.4).
-    pub group: u32,
+    /// The group shown (spec §3.4), or `None` for all groups of the trace.
+    pub group: Option<u32>,
     /// Shown or hidden, per name id.
     pub names: Vec<bool>,
-    /// Inclusive range in display ms (since the group's first event).
+    /// Inclusive range in display ms (since the first event shown).
     pub time_range: Option<(f64, f64)>,
     pub path: PathFilter,
 }
 
 impl EventFilter {
-    /// Shows every event of `group`.
-    pub fn all(index: &EventIndex, group: u32) -> Self {
+    /// Shows every event of `group` (or of all groups).
+    pub fn all(index: &EventIndex, group: Option<u32>) -> Self {
         EventFilter {
             group,
             names: vec![true; index.names.len()],
@@ -35,21 +35,27 @@ impl EventFilter {
     }
 }
 
-/// The time of the group's first event: display times are relative to it
-/// (spec §5.6). The index is sorted, so this is the first row of the group.
-pub fn group_start(index: &EventIndex, group: u32) -> Option<f64> {
+/// Whether a row of group `g` belongs to the shown group (`None` is all groups).
+fn in_group(g: u32, group: Option<u32>) -> bool {
+    group.is_none_or(|want| want == g)
+}
+
+/// The time of the first event shown (the group's, or the trace's for all
+/// groups): display times are relative to it (spec §5.6). The index is
+/// sorted, so this is the first matching row.
+pub fn group_start(index: &EventIndex, group: Option<u32>) -> Option<f64> {
     index
         .group
         .iter()
-        .position(|&g| g == group)
-        .map(|row| index.time_ms[row])
+        .position(|&g| in_group(g, group))
+        .and_then(|row| index.time_ms.get(row).copied())
 }
 
-/// Event count per name id, within one group.
-pub fn name_counts(index: &EventIndex, group: u32) -> Vec<u64> {
+/// Event count per name id, within the group (or all groups).
+pub fn name_counts(index: &EventIndex, group: Option<u32>) -> Vec<u64> {
     let mut counts = vec![0u64; index.names.len()];
     for (row, &g) in index.group.iter().enumerate() {
-        if g == group {
+        if in_group(g, group) {
             counts[index.name[row] as usize] += 1;
         }
     }
@@ -65,10 +71,10 @@ pub fn group_counts(index: &EventIndex, groups: usize) -> Vec<u64> {
     counts
 }
 
-/// The sorted, distinct `path_id` values in one group.
-pub fn path_ids(index: &EventIndex, group: u32) -> Vec<u32> {
+/// The sorted, distinct `path_id` values in the group (or all groups).
+pub fn path_ids(index: &EventIndex, group: Option<u32>) -> Vec<u32> {
     let mut ids: Vec<u32> = (0..index.len())
-        .filter(|&row| index.group[row] == group)
+        .filter(|&row| in_group(index.group[row], group))
         .filter_map(|row| index.path_id(row))
         .collect();
     ids.sort_unstable();
@@ -81,7 +87,7 @@ pub fn filter_rows(index: &EventIndex, f: &EventFilter) -> Vec<u32> {
     let base = group_start(index, f.group).unwrap_or(0.0);
     (0..index.len())
         .filter(|&row| {
-            index.group[row] == f.group
+            in_group(index.group[row], f.group)
                 && f.names
                     .get(index.name[row] as usize)
                     .copied()
@@ -139,16 +145,16 @@ mod tests {
     fn all_shows_every_event_of_the_group() {
         let ix = sample();
         assert_eq!(
-            filter_rows(&ix, &EventFilter::all(&ix, 1)),
+            filter_rows(&ix, &EventFilter::all(&ix, Some(1))),
             vec![0, 1, 3, 4]
         );
-        assert_eq!(filter_rows(&ix, &EventFilter::all(&ix, 2)), vec![2]);
+        assert_eq!(filter_rows(&ix, &EventFilter::all(&ix, Some(2))), vec![2]);
     }
 
     #[test]
     fn names_time_and_path_filters_combine() {
         let ix = sample();
-        let mut f = EventFilter::all(&ix, 1);
+        let mut f = EventFilter::all(&ix, Some(1));
         f.names[1] = false;
         assert_eq!(filter_rows(&ix, &f), vec![0, 3]);
         f.names[1] = true;
@@ -164,10 +170,29 @@ mod tests {
     #[test]
     fn counts_paths_and_group_start() {
         let ix = sample();
-        assert_eq!(name_counts(&ix, 1), vec![2, 2]);
-        assert_eq!(path_ids(&ix, 1), vec![0, 1]);
-        assert_eq!(group_start(&ix, 2), Some(102.0));
-        assert_eq!(group_start(&ix, 9), None);
+        assert_eq!(name_counts(&ix, Some(1)), vec![2, 2]);
+        assert_eq!(path_ids(&ix, Some(1)), vec![0, 1]);
+        assert_eq!(group_start(&ix, Some(2)), Some(102.0));
+        assert_eq!(group_start(&ix, Some(9)), None);
         assert_eq!(group_counts(&ix, 3), vec![0, 4, 1]);
+    }
+
+    #[test]
+    fn all_groups_shows_every_event_of_the_trace() {
+        let ix = sample();
+        assert_eq!(
+            filter_rows(&ix, &EventFilter::all(&ix, None)),
+            vec![0, 1, 2, 3, 4]
+        );
+        assert_eq!(name_counts(&ix, None), vec![3, 2]);
+        assert_eq!(path_ids(&ix, None), vec![0, 1]);
+        assert_eq!(group_start(&ix, None), Some(100.0));
+        let mut f = EventFilter::all(&ix, None);
+        f.time_range = Some((2.0, 5.0)); // display ms since the trace's first event (100.0)
+        assert_eq!(filter_rows(&ix, &f), vec![2, 3]);
+        f.time_range = None;
+        f.path = PathFilter::Path(1);
+        assert_eq!(filter_rows(&ix, &f), vec![2, 3]);
+        assert_eq!(group_start(&EventIndex::default(), None), None);
     }
 }

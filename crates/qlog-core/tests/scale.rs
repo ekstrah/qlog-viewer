@@ -38,7 +38,7 @@ fn one_gigabyte_loads_within_targets() {
     let n = t.events.len();
     let per_event = t.events.heap_bytes() as f64 / n as f64;
 
-    let mut f = EventFilter::all(&t.events, 1);
+    let mut f = EventFilter::all(&t.events, Some(1));
     f.names[0] = false;
     let start = Instant::now();
     let rows = filter_rows(&t.events, &f);

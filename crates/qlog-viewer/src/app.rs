@@ -7,7 +7,7 @@ use std::time::Duration;
 use qlog_core::trace::VantagePointType;
 use qlog_core::{LoadedFile, Trace, TraceEntry, Warnings};
 
-use crate::event_list::EventList;
+use crate::event_list::{self, EventList};
 use crate::loader::Loading;
 
 enum FileState {
@@ -23,12 +23,13 @@ struct FileSlot {
     group_counts: Vec<Vec<u64>>,
 }
 
-/// The selected (trace, group) unit (spec §3.4).
+/// The selected trace and group (spec §3.4); `group` is `None` for all groups
+/// of the trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
     file: usize,
     trace: usize,
-    group: u32,
+    group: Option<u32>,
 }
 
 enum Detail {
@@ -234,7 +235,6 @@ impl App {
         let groups: Vec<u32> = (0..counts.len() as u32)
             .filter(|&g| counts[g as usize] > 0)
             .collect();
-        let first_group = groups.first().copied().unwrap_or(0);
         let title = t
             .meta
             .title
@@ -257,7 +257,7 @@ impl App {
                 clicked = Some(Selection {
                     file,
                     trace,
-                    group: first_group,
+                    group: trace_default_group(counts),
                 });
             }
             if t.truncated {
@@ -270,16 +270,24 @@ impl App {
         });
         if groups.len() > 1 {
             ui.indent((file, trace), |ui| {
+                let all = Selection {
+                    file,
+                    trace,
+                    group: None,
+                };
+                let label = format!("All groups ({})", t.events.len());
+                if ui
+                    .selectable_label(self.selection == Some(all), label)
+                    .clicked()
+                {
+                    clicked = Some(all);
+                }
                 for g in groups {
-                    let name = match t.groups[g as usize].as_str() {
-                        _ if g == 0 => "(no group_id)",
-                        "" => "(empty group_id)",
-                        s => s,
-                    };
+                    let name = event_list::group_name(t, g);
                     let sel = Selection {
                         file,
                         trace,
-                        group: g,
+                        group: Some(g),
                     };
                     let label = format!("{name} ({})", counts[g as usize]);
                     if ui
@@ -412,6 +420,21 @@ impl App {
     }
 }
 
+/// What clicking a trace row selects: all groups when it has more than one
+/// group with events, otherwise its only group (spec §3.4).
+fn trace_default_group(counts: &[u64]) -> Option<u32> {
+    let mut used = counts
+        .iter()
+        .enumerate()
+        .filter(|&(_, &n)| n > 0)
+        .map(|(g, _)| g as u32);
+    match (used.next(), used.next()) {
+        (Some(_), Some(_)) => None,
+        (Some(g), None) => Some(g),
+        _ => Some(0),
+    }
+}
+
 /// The row whose JSON the detail panel must build now: the selected row, but
 /// only when it differs from the row the panel last showed. A raw snippet
 /// opened from a warning therefore stays until the user selects another row.
@@ -506,5 +529,14 @@ mod tests {
         assert_eq!(row_to_show(Some(3), Some(3)), None);
         assert_eq!(row_to_show(None, Some(3)), None);
         assert_eq!(row_to_show(None, None), None);
+    }
+
+    #[test]
+    fn a_trace_row_selects_all_groups_only_when_several_have_events() {
+        assert_eq!(trace_default_group(&[0, 4, 1]), None);
+        assert_eq!(trace_default_group(&[0, 4, 0]), Some(1));
+        assert_eq!(trace_default_group(&[3]), Some(0));
+        assert_eq!(trace_default_group(&[0, 0]), Some(0));
+        assert_eq!(trace_default_group(&[]), Some(0));
     }
 }
