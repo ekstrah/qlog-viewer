@@ -117,7 +117,7 @@ fn check_congestion(e: &Expect) {
         );
     }
     assert!(d.lost_mtu.is_empty() && d.unplaced_losses == 0, "{rel}");
-    // picoquic logs "timer"/"repeat", not a quic-events-14 §7.4 trigger.
+    // The multipath client's loss has trigger "repeat", not a quic-events-14 §7.4 value.
     assert_eq!(
         d.warnings.count(WarningKind::LossTrigger),
         e.loss_triggers,
@@ -178,7 +178,7 @@ fn congestion_view_of_the_picoquic_runs() {
             sent: 19,
             sent_last: [8.966, 3834.0],
             acked: 14,
-            // The 0-RTT packet #0, the second packet sent.
+            // The 0-RTT packet #0, the third packet sent.
             lost: vec![[0.945, 2416.0]],
             loss_triggers: 1,
             cwnd_updates: 4,
