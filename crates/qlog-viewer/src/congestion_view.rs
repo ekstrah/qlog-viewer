@@ -14,10 +14,12 @@ use qlog_core::lod::Series;
 const CLICK_RADIUS: f64 = 8.0;
 
 /// The width of every plot's y axis, in points, so the three plots' frames
-/// start at the same x. Room for the widest tick label a u64 byte count gives
-/// (ssthresh is often u64::MAX, "18000000 TB"); egui_plot widens an axis that
-/// needs more.
-const Y_AXIS_WIDTH: f32 = 112.0;
+/// start at the same x. Measured with egui_plot's tick font: 80 holds a
+/// 7-digit packet count (78), the widest default label; "999.5 MB" and RTT
+/// labels are narrower. Some stacks log ssthresh as u64::MAX and the window
+/// plot opens on cwnd and bytes_in_flight, so huge labels only appear when
+/// zoomed far out, where egui_plot may widen that one axis.
+const Y_AXIS_WIDTH: f32 = 80.0;
 
 /// The layer the view paints on (spec §7). Export reads it back (spec §8).
 pub fn layer() -> LayerId {
