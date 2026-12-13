@@ -153,9 +153,11 @@ impl fmt::Debug for LoadedFile {
 /// for a progress bar (position / file length).
 pub fn open(path: &Path, progress: &AtomicU64) -> Result<LoadedFile, FileError> {
     let file = File::open(path)?;
-    // SAFETY: the mapping is read-only. If another process truncates the file
-    // while it is mapped, reads can fault (SIGBUS on Unix); spec §11 accepts
-    // this as a known limit.
+    // SAFETY: memmap2 maps the file shared and read-only. If another process
+    // truncates the file while it is mapped, reads can fault (SIGBUS on Unix);
+    // if it rewrites bytes in place, the bytes change under a live `&[u8]`,
+    // which is undefined behaviour in Rust. Spec §11 accepts both as the usual
+    // mmap trade-off; on Windows the mapping blocks such writes.
     let mmap = unsafe { memmap2::Mmap::map(&file)? };
     load(Bytes::Mmap(mmap), progress)
 }
