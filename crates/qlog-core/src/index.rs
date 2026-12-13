@@ -115,7 +115,10 @@ struct RawEvent {
 #[derive(Debug, Default)]
 pub struct Built {
     pub index: EventIndex,
-    /// Group strings; index 0 is the default group (an empty string).
+    /// Group strings. Index 0 is the default group: events with no
+    /// `group_id` (its string is unused). Any other entry may be `""`: an
+    /// explicit empty `group_id`, which is a group of its own
+    /// (main-schema-15 §7.3: `GroupID = text`).
     pub groups: Vec<String>,
     /// From `common_fields`, else from the first event that carries one.
     pub reference_time: Option<ReferenceTime>,
@@ -505,6 +508,17 @@ mod tests {
         assert_eq!(b.index.group, vec![1, 2]);
         assert_eq!(b.index.path_id(0), Some(3));
         assert_eq!(b.index.path_id(1), Some(0));
+    }
+
+    #[test]
+    fn explicit_empty_group_id_is_its_own_group() {
+        // main-schema-15 §7.3: GroupID is text, so "" is a value, not "no group".
+        let mut empty = head(Some(2.0), Some("b"));
+        empty.group_id = Some(Text(Cow::Borrowed("")));
+        let (b, w) = build(&[head(Some(1.0), Some("a")), empty], &Default::default());
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(b.groups, vec![String::new(), String::new()]);
+        assert_eq!(b.index.group, vec![0, 1]);
     }
 
     #[test]

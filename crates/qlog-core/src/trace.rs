@@ -61,7 +61,9 @@ pub struct TraceMeta {
 pub struct Trace {
     pub meta: TraceMeta,
     pub events: EventIndex,
-    /// Interned `group_id` values; index 0 is the default group (spec §3.4).
+    /// Interned `group_id` values. Index 0 is the default group (spec §3.4):
+    /// events with no `group_id`. Any other entry may be `""`: an explicit
+    /// empty `group_id`, which is a group of its own (main-schema-15 §7.3).
     pub groups: Vec<String>,
     /// The trace was cut off (spec §5.2, §5.3). If `common_fields` is also
     /// `None`, it was never seen and the draft defaults were used.
