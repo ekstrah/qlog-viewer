@@ -13,6 +13,12 @@ use qlog_core::lod::Series;
 /// How far from a marker, in points, a click still selects it.
 const CLICK_RADIUS: f64 = 8.0;
 
+/// The width of every plot's y axis, in points, so the three plots' frames
+/// start at the same x. Room for the widest tick label a u64 byte count gives
+/// (ssthresh is often u64::MAX, "18000000 TB"); egui_plot widens an axis that
+/// needs more.
+const Y_AXIS_WIDTH: f32 = 112.0;
+
 /// The layer the view paints on (spec §7). Export reads it back (spec §8).
 pub fn layer() -> LayerId {
     LayerId::new(Order::Background, Id::unique("qlog-viewer congestion view"))
@@ -71,6 +77,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             .legend(Legend::default().position(Corner::LeftTop))
             .x_axis_label("time (ms)")
             .y_axis_label(y_label)
+            .y_axis_min_width(Y_AXIS_WIDTH)
             .default_x_bounds(0.0, end)
             .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 });
         if bytes {
@@ -425,6 +432,27 @@ mod view_tests {
         assert_eq!(bytes_value(2_733_000_000.0), "2.73 GB");
         assert_eq!(bytes_value(999.0), "999 B");
         assert_eq!(bytes_value(1_500_000.0), "1.5 MB");
+    }
+
+    #[test]
+    fn the_three_plots_start_at_the_same_x() {
+        let d = data();
+        let ctx = egui::Context::default();
+        run(&ctx, &d);
+        let key = data_key(&d);
+        let left = |name: &str| {
+            egui_plot::PlotMemory::load(&ctx, plot_id(name, key))
+                .expect("plot has memory")
+                .transform()
+                .frame()
+                .left()
+        };
+        let lefts = [
+            left("congestion data"),
+            left("congestion window"),
+            left("congestion rtt"),
+        ];
+        assert!(lefts.iter().all(|l| *l == lefts[0]), "{lefts:?}");
     }
 
     #[test]
