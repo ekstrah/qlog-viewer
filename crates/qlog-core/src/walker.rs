@@ -524,6 +524,20 @@ mod tests {
     }
 
     #[test]
+    fn non_array_events_are_skipped_with_a_warning() {
+        // main-schema-15 §4.2: events is an array. Another type is skipped, but
+        // the key was there, so this is not EventsMissing.
+        let p = parsed(&format!(
+            r#"{{{HEADER}, "traces": [{{{SCHEMAS}, "events": {{}}}}]}}"#
+        ));
+        let t = trace(&p, 0);
+        assert!(t.events.is_empty());
+        assert!(!t.truncated);
+        assert_eq!(t.warnings.count(WarningKind::MalformedTraceField), 1);
+        assert_eq!(t.warnings.count(WarningKind::EventsMissing), 0);
+    }
+
+    #[test]
     fn integers_as_strings_are_accepted_in_heads() {
         let p = parsed(&format!(
             r#"{{{HEADER}, "traces": [{{{SCHEMAS}, "events": [{{"time": 1, "name": "quic:a", "data": {{}}, "path_id": "4294967295"}}]}}]}}"#
