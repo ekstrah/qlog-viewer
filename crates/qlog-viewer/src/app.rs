@@ -947,8 +947,11 @@ mod tests {
     fn finishing_the_congestion_job_requests_a_repaint() {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        // The loader gets its own context, so its late wake-up cannot be
+        // taken for the job's.
+        let load_ctx = egui::Context::default();
         let ctx = egui::Context::default();
-        let mut app = App::new(&ctx, vec![path]);
+        let mut app = App::new(&load_ctx, vec![path]);
         let start = std::time::Instant::now();
         let timed_out = || assert!(start.elapsed() < Duration::from_secs(10), "timed out");
         // Frames consume the requests made so far (the first ones ask for
@@ -963,7 +966,7 @@ mod tests {
         };
         while !matches!(app.files[0].state, FileState::Loaded(_)) {
             timed_out();
-            app.poll_loaders(&ctx);
+            app.poll_loaders(&load_ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
         settle();
