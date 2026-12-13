@@ -650,7 +650,8 @@ impl App {
     /// Runs at the end of each frame (spec §8). SVG reads the view's layer
     /// back now, after the view has painted and before egui clears it. PNG
     /// lets one frame pass, then asks for a screenshot, and crops it when it
-    /// arrives. An export waits while the view is not on screen.
+    /// arrives. An export is cancelled, with a status, if the view is not on
+    /// screen.
     fn finish_export(&mut self, ctx: &egui::Context) {
         if let Some(shot) = &self.shot
             && let Ok(image) = shot.rx.try_recv()
