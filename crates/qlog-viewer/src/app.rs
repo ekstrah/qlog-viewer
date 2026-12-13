@@ -78,24 +78,41 @@ impl App {
         app
     }
 
+    /// Opens a file. A file that is already open is selected instead, unless
+    /// its load failed: then it is loaded again in the same slot. The slot is
+    /// found by key or by path, because a missing file's key is the path as
+    /// given and its key after it exists is canonical.
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let key = file_key(&path);
-        if let Some(i) = self.files.iter().position(|f| f.key == key) {
-            self.focus(i);
-            return;
+        let found = self
+            .files
+            .iter()
+            .position(|f| f.key == key || f.path == path);
+        let spawn = |path: &Path| {
+            let ctx = ctx.clone();
+            Loading::spawn(path.to_path_buf(), move || ctx.request_repaint())
+        };
+        match found {
+            Some(i) if matches!(self.files[i].state, FileState::Failed(_)) => {
+                let slot = &mut self.files[i];
+                slot.state = FileState::Loading(spawn(&path));
+                slot.path = path;
+                slot.key = key;
+                slot.group_counts.clear();
+            }
+            Some(i) => self.focus(i),
+            None => self.files.push(FileSlot {
+                state: FileState::Loading(spawn(&path)),
+                path,
+                key,
+                group_counts: Vec::new(),
+            }),
         }
-        let ctx = ctx.clone();
-        let loading = Loading::spawn(path.clone(), move || ctx.request_repaint());
-        self.files.push(FileSlot {
-            path,
-            key,
-            state: FileState::Loading(loading),
-            group_counts: Vec::new(),
-        });
     }
 
-    /// Selects the first trace of an already open file. A file that is still
-    /// loading, failed, or has no trace stays as it is in the file list.
+    /// Selects the first trace of an already open file (see [`App::open`]). A
+    /// file that is still loading, failed, or has no trace stays as it is in
+    /// the file list.
     fn focus(&mut self, file: usize) {
         let Some(slot) = self.files.get(file) else {
             return;
@@ -611,6 +628,44 @@ mod tests {
                 group: Some(0)
             })
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_file_is_retried_when_opened_again() {
+        let dir = std::env::temp_dir().join(format!(
+            "qlog-viewer-{}-a_failed_file_is_retried_when_opened_again",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("late.qlog");
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Vec::new());
+        let wait = |app: &mut App, done: fn(&FileState) -> bool| {
+            let start = std::time::Instant::now();
+            while !done(&app.files[0].state) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "loader timed out"
+                );
+                app.poll_loaders(&ctx);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        app.open(&ctx, path.clone());
+        wait(&mut app, |s| matches!(s, FileState::Failed(_)));
+        std::fs::write(
+            &path,
+            r#"{"file_schema":"urn:ietf:params:qlog:file:contained","serialization_format":"application/qlog+json","traces":[{"events":[{"time":1,"name":"quic:a","data":{}}]}]}"#,
+        )
+        .unwrap();
+        app.open(&ctx, path);
+        assert_eq!(app.files.len(), 1);
+        wait(&mut app, |s| matches!(s, FileState::Loaded(_)));
+        let FileState::Loaded(file) = &app.files[0].state else {
+            unreachable!()
+        };
+        assert_eq!(file.traces.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
