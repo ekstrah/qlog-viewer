@@ -296,15 +296,16 @@ impl TraceBuilder {
                     }
                 }
             }
-            // A non-finite time is skipped before it can advance relative time:
-            // otherwise every later event would inherit inf or NaN and be lost.
-            if !resolved.is_finite() {
-                warnings.add(WarningKind::TimeNotFinite, off);
-                started = true;
-                continue;
-            }
+            // A non-finite time is skipped but still advances relative time
+            // (spec §5.6): later relative events resolve against it, are
+            // non-finite too, and are skipped with their own warning, never
+            // placed at a guessed time. Epoch-based events do not use `running`.
             running = resolved;
             started = true;
+            if !resolved.is_finite() {
+                warnings.add(WarningKind::TimeNotFinite, off);
+                continue;
+            }
 
             if ev.malformed {
                 warnings.add(WarningKind::MalformedEvent, off);
@@ -523,8 +524,9 @@ mod tests {
             &common,
         );
         assert!(b.index.time_ms.iter().all(|t| t.is_finite()));
-        assert_eq!(b.index.time_ms, vec![1.0, 1e308, 1e308, 1e308]);
-        assert_eq!(w.count(WarningKind::TimeNotFinite), 1);
+        // After the overflow every later relative event resolves against inf.
+        assert_eq!(b.index.time_ms, vec![1.0, 1e308]);
+        assert_eq!(w.count(WarningKind::TimeNotFinite), 3);
     }
 
     #[test]
