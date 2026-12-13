@@ -60,6 +60,8 @@ pub enum WarningKind {
     NoRawLength,
     /// An event whose resolved time is not a finite number.
     TimeNotFinite,
+    /// An event whose time relative to the group's first event overflows.
+    RelativeTimeOverflow,
 }
 
 impl WarningKind {
@@ -109,6 +111,9 @@ impl WarningKind {
                 "packet_sent has no raw length; the data plot counts packets, not bytes"
             }
             Self::TimeNotFinite => "the event's resolved time is not a finite number; skipped",
+            Self::RelativeTimeOverflow => {
+                "the time relative to the group's first event overflows; skipped"
+            }
         }
     }
 
@@ -139,6 +144,7 @@ impl WarningKind {
             Self::LossTrigger => "quic-events-14 §7.4",
             Self::NoRawLength => "spec §6.3; main-schema-15 §10",
             Self::TimeNotFinite => "main-schema-15 §7.1",
+            Self::RelativeTimeOverflow => "spec §6.3",
         }
     }
 }
@@ -234,6 +240,7 @@ mod tests {
             LossTrigger,
             NoRawLength,
             TimeNotFinite,
+            RelativeTimeOverflow,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());

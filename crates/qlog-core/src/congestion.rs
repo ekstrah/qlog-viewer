@@ -301,9 +301,9 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
             continue;
         }
         // Two finite times far apart (-1e308, 1e308) differ by infinity; such
-        // an event cannot be placed on the time axis (main-schema-15 §7.1).
+        // an event cannot be placed on the time axis.
         if !(ix.time_ms[row] - base).is_finite() {
-            warnings.add(WarningKind::TimeNotFinite, Some(ix.offset[row]));
+            warnings.add(WarningKind::RelativeTimeOverflow, Some(ix.offset[row]));
             continue;
         }
         last = Some(row);
@@ -648,7 +648,8 @@ mod tests {
         ]);
         let d = derive0(&f);
         assert!(d.end_ms.is_finite());
-        assert_eq!(d.warnings.count(WarningKind::TimeNotFinite), 1);
+        assert_eq!(d.warnings.count(WarningKind::RelativeTimeOverflow), 1);
+        assert_eq!(d.warnings.count(WarningKind::TimeNotFinite), 0);
         assert_eq!(d.sent.pts.len(), 2);
         assert!(d.sent.pts.iter().all(|p| p[0].is_finite()));
     }
