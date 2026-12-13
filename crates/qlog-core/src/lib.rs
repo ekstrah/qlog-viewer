@@ -4,9 +4,11 @@
 pub mod head;
 pub mod index;
 pub mod num;
+pub mod trace;
 pub mod warnings;
 
 pub use index::EventIndex;
+pub use trace::{Trace, TraceEntry, TraceError, TraceMeta};
 pub use warnings::{WarningKind, Warnings};
 
 /// The draft revisions this build follows (spec §2). Keep in step with README.md.
