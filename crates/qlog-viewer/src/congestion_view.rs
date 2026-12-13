@@ -84,8 +84,14 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             .default_x_bounds(0.0, end)
             .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 });
         if bytes {
-            p.y_axis_formatter(|mark, _| bytes_label(mark.value, mark.step_size))
-                .label_formatter(byte_hover)
+            p.y_axis_formatter(|mark, range| {
+                bytes_label(
+                    mark.value,
+                    mark.step_size,
+                    range.start().abs().max(range.end().abs()),
+                )
+            })
+            .label_formatter(byte_hover)
         } else {
             p
         }
@@ -183,29 +189,29 @@ const UNITS: [(&str, f64); 5] = [
     ("TB", 1e12),
 ];
 
-/// `x` with `decimals` decimals, trailing zeros and a trailing "." trimmed.
+/// `x` with `decimals` decimals, trailing zeros and a trailing "." trimmed;
+/// a result that trims to "-0" is "0".
 fn trimmed(x: f64, decimals: usize) -> String {
     let s = format!("{x:.decimals$}");
-    if s.contains('.') {
+    let s = if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
     } else {
         s
-    }
+    };
+    if s == "-0" { "0".to_owned() } else { s }
 }
 
-/// A byte count as an axis tick label, in the decimal unit (B, kB, MB, GB,
-/// TB) that suits the tick `step`, so all ticks of an axis share one unit.
-fn bytes_label(value: f64, step: f64) -> String {
+/// A byte count as an axis tick label. The unit (B, kB, MB, GB, TB) is the
+/// largest one that fits in `range_max`, the largest magnitude on the axis,
+/// so all ticks of an axis share it; the decimals come from the tick `step`.
+fn bytes_label(value: f64, step: f64, range_max: f64) -> String {
     if !value.is_finite() {
         return String::new();
-    }
-    if value == 0.0 {
-        return "0".to_owned();
     }
     let (name, unit) = UNITS
         .iter()
         .rev()
-        .find(|(_, u)| *u <= 10.0 * step)
+        .find(|(_, u)| *u <= range_max)
         .copied()
         .unwrap_or(UNITS[0]);
     let scaled = step / unit;
@@ -215,7 +221,8 @@ fn bytes_label(value: f64, step: f64) -> String {
             (x - x.round()).abs() < 1e-6
         })
         .unwrap_or(3);
-    format!("{} {name}", trimmed(value / unit, decimals as usize))
+    let n = trimmed(value / unit, decimals as usize);
+    if n == "0" { n } else { format!("{n} {name}") }
 }
 
 /// A byte count for the hover readout, with 3 significant digits.
@@ -426,15 +433,44 @@ mod view_tests {
     }
 
     #[test]
-    fn byte_ticks_share_one_unit_chosen_by_the_step() {
-        assert_eq!(bytes_label(0.0, 1e9), "0");
-        assert_eq!(bytes_label(1000.0, 1000.0), "1 kB");
-        assert_eq!(bytes_label(1_250_000.0, 250_000.0), "1.25 MB");
-        assert_eq!(bytes_label(1_500_000.0, 250_000.0), "1.5 MB");
-        assert_eq!(bytes_label(4e9, 1e9), "4 GB");
-        assert_eq!(bytes_label(5e8, 5e8), "0.5 GB");
-        assert_eq!(bytes_label(-2000.0, 1000.0), "-2 kB");
-        assert_eq!(bytes_label(f64::NAN, 1000.0), "");
+    fn byte_ticks_use_the_unit_of_the_axis_range() {
+        assert_eq!(bytes_label(0.0, 1e9, 4.2e9), "0");
+        assert_eq!(bytes_label(4e9, 1e9, 4.2e9), "4 GB");
+        assert_eq!(bytes_label(1_250_000.0, 250_000.0, 2e6), "1.25 MB");
+        assert_eq!(bytes_label(-2000.0, 1000.0, 5000.0), "-2 kB");
+        assert_eq!(bytes_label(5e8, 5e8, 1e9), "0.5 GB");
+        assert_eq!(bytes_label(5.0, 1.0, 10.0), "5 B");
+        assert_eq!(bytes_label(5.0, 1.0, 0.0), "5 B");
+        assert_eq!(bytes_label(f64::NAN, 1000.0, 5000.0), "");
+        assert_eq!(bytes_label(-1e-9, 1000.0, 5000.0), "0");
+    }
+
+    /// Every mark of an egui-style grid: steps s and 10s, a multiple of
+    /// 10s carries 10s.
+    fn labels(range_max: f64, step: f64, n: u32) -> Vec<(f64, String)> {
+        (0..=n)
+            .map(|i| {
+                let v = f64::from(i) * step;
+                let st = if i % 10 == 0 { step * 10.0 } else { step };
+                (v, bytes_label(v, st, range_max))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_axis_never_mixes_byte_units() {
+        let l = labels(105_000.0, 1e4, 10);
+        assert!(
+            l.iter().all(|(v, s)| *v == 0.0 || s.ends_with(" kB")),
+            "{l:?}"
+        );
+        assert_eq!(l[10].1, "100 kB");
+        let l = labels(3e8, 1e7, 30);
+        assert!(
+            l.iter().all(|(v, s)| *v == 0.0 || s.ends_with(" MB")),
+            "{l:?}"
+        );
+        assert_eq!(l[10].1, "100 MB");
     }
 
     #[test]
