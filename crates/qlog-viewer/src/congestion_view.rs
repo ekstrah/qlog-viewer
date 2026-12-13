@@ -1,0 +1,287 @@
+//! The congestion / RTT view (spec §6.3): three plots with linked x axes,
+//! painted on the view's own layer so that export can read them back (spec §7,
+//! §8).
+
+use egui::{Align2, Color32, Id, LayerId, Order, UiBuilder};
+use egui_plot::{Axis, Corner, Legend, Line, MarkerShape, Plot, PlotPoint, PlotUi, Points, Span};
+use qlog_core::congestion::CongestionData;
+use qlog_core::lod::Series;
+
+/// How far from a marker, in points, a click still selects it.
+const CLICK_RADIUS: f64 = 8.0;
+
+/// The layer the view paints on (spec §7). Export reads it back (spec §8).
+pub fn layer() -> LayerId {
+    LayerId::new(Order::Background, Id::unique("qlog-viewer congestion view"))
+}
+
+/// Draws the view in the space left in `ui`, on [`layer`]. Returns the rect
+/// it covers and the row of the event whose marker was clicked.
+pub fn show(ui: &mut egui::Ui, data: &CongestionData) -> (egui::Rect, Option<u32>) {
+    let rect = ui.available_rect_before_wrap();
+    let layer = layer();
+    // A layer of our own takes input only once egui knows where it is.
+    ui.ctx().memory_mut(|m| {
+        m.areas_mut().set_state(
+            layer,
+            egui::AreaState {
+                pivot_pos: Some(rect.min),
+                pivot: Align2::LEFT_TOP,
+                size: Some(rect.size()),
+                interactable: true,
+                last_became_visible_at: None,
+            },
+        )
+    });
+    let clicked = ui
+        .scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+            ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+            plots(ui, data)
+        })
+        .inner;
+    (rect, clicked)
+}
+
+fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
+    if d.unplaced_losses > 0 {
+        ui.label(format!(
+            "{} packet_lost events could not be placed: no header.packet_number, or no matching packet_sent.",
+            d.unplaced_losses
+        ));
+    }
+    let link = Id::unique("qlog-viewer congestion x axis");
+    let gap = ui.spacing().item_spacing.y;
+    let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
+    let end = d.end_ms.max(1e-3);
+    let plot = |id: &str, y_label: &str, series: &[&Series]| {
+        let top = series
+            .iter()
+            .filter_map(|s| s.y_range())
+            .map(|r| r[1])
+            .fold(0.0, f64::max);
+        Plot::new(id)
+            .height(height)
+            .link_axis(link, [true, false])
+            .link_cursor(link, [true, false])
+            .legend(Legend::default().position(Corner::LeftTop))
+            .x_axis_label("time (ms)")
+            .y_axis_label(y_label)
+            .default_x_bounds(0.0, end)
+            .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 })
+    };
+
+    let markers = [&d.sent, &d.acked, &d.lost, &d.lost_mtu];
+    let y_label = if d.y_is_bytes { "bytes" } else { "packets" };
+    let clicked = plot("congestion data", y_label, &markers)
+        .show(ui, |pui| {
+            bands(pui, d);
+            let (lo, hi, max) = window(pui);
+            let dots = |name: &str, s: &Series, shape, color: Color32, radius| {
+                Points::new(name, s.visible(lo, hi, max))
+                    .shape(shape)
+                    .color(color)
+                    .filled(true)
+                    .radius(radius)
+            };
+            pui.points(dots(
+                "sent",
+                &d.sent,
+                MarkerShape::Circle,
+                Color32::from_rgb(70, 130, 220),
+                1.5,
+            ));
+            pui.points(dots(
+                "acked",
+                &d.acked,
+                MarkerShape::Circle,
+                Color32::from_rgb(60, 170, 90),
+                1.5,
+            ));
+            pui.points(dots(
+                "lost",
+                &d.lost,
+                MarkerShape::Cross,
+                Color32::from_rgb(220, 50, 50),
+                4.0,
+            ));
+            pui.points(dots(
+                "lost (MTU probe)",
+                &d.lost_mtu,
+                MarkerShape::Diamond,
+                Color32::from_rgb(230, 150, 30),
+                4.0,
+            ));
+            click(pui, &markers)
+        })
+        .inner;
+
+    let window_series = [&d.cwnd, &d.bytes_in_flight, &d.ssthresh];
+    plot("congestion window", "bytes", &window_series).show(ui, |pui| {
+        bands(pui, d);
+        let (lo, hi, max) = window(pui);
+        for (name, s) in ["congestion_window", "bytes_in_flight", "ssthresh"]
+            .into_iter()
+            .zip(window_series)
+        {
+            pui.line(Line::new(name, s.visible(lo, hi, max)));
+        }
+    });
+
+    let rtt_series = [&d.min_rtt, &d.smoothed_rtt, &d.latest_rtt, &d.rtt_variance];
+    plot("congestion rtt", "ms", &rtt_series).show(ui, |pui| {
+        bands(pui, d);
+        let (lo, hi, max) = window(pui);
+        for (name, s) in ["min_rtt", "smoothed_rtt", "latest_rtt", "rtt_variance"]
+            .into_iter()
+            .zip(rtt_series)
+        {
+            pui.line(Line::new(name, s.visible(lo, hi, max)));
+        }
+    });
+    clicked
+}
+
+/// The visible x range and the most points to draw: two per pixel column,
+/// a block's min and max (spec §7).
+fn window(pui: &PlotUi) -> (f64, f64, usize) {
+    let b = pui.plot_bounds();
+    let px = pui.transform().frame().width().max(1.0) as usize;
+    (b.min()[0], b.max()[0], 2 * px)
+}
+
+/// congestion_state_updated `new` as labeled background bands (spec §6.3).
+fn bands(pui: &mut PlotUi, d: &CongestionData) {
+    for s in &d.states {
+        pui.span(
+            Span::new(s.state.as_str(), s.start_ms..=s.end_ms)
+                .axis(Axis::X)
+                .fill(state_color(&s.state))
+                .border_width(0.0)
+                .label_align(Align2::LEFT_TOP),
+        );
+    }
+}
+
+/// The row of the marker clicked, if the plot was clicked near one.
+fn click(pui: &PlotUi, markers: &[&Series]) -> Option<u32> {
+    if !pui.response().clicked() {
+        return None;
+    }
+    let pointer = pui.response().interact_pointer_pos()?;
+    let t = pui.transform();
+    let at = t.value_from_position(pointer);
+    let dx = CLICK_RADIUS * t.dvalue_dpos()[0].abs();
+    let dist = |p: [f64; 2]| {
+        let screen = t.position_from_point(&PlotPoint::new(p[0], p[1]));
+        f64::from(screen.distance(pointer))
+    };
+    pick(markers, at.x - dx, at.x + dx, dist)
+}
+
+/// The row of the nearest marker within [`CLICK_RADIUS`] of the pointer, over
+/// all `markers` with x in `lo..=hi`. When markers are decimated this is the
+/// raw event nearest to the pointer, not a block (spec §6.3).
+fn pick(markers: &[&Series], lo: f64, hi: f64, dist: impl Fn([f64; 2]) -> f64) -> Option<u32> {
+    markers
+        .iter()
+        .filter_map(|s| {
+            let i = s.nearest(lo, hi, &dist)?;
+            Some((dist(s.pts[i]), s.rows[i]))
+        })
+        .filter(|&(d, _)| d <= CLICK_RADIUS)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, row)| row)
+}
+
+/// A translucent color per congestion state, the same for the same name.
+/// States are free text (quic-events-14 §7.3), so colors are not per meaning.
+fn state_color(state: &str) -> Color32 {
+    const PALETTE: [(u8, u8, u8); 6] = [
+        (90, 140, 230),
+        (230, 160, 60),
+        (110, 190, 110),
+        (200, 90, 160),
+        (150, 120, 220),
+        (90, 190, 200),
+    ];
+    // FNV-1a, so the color does not change between runs.
+    let hash = state.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let (r, g, b) = PALETTE[(hash % PALETTE.len() as u64) as usize];
+    Color32::from_rgba_unmultiplied(r, g, b, 40)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qlog_core::TraceEntry;
+
+    fn data() -> CongestionData {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/edge/congestion.qlog"
+        );
+        let f = qlog_core::open(std::path::Path::new(path), &Default::default()).unwrap();
+        let TraceEntry::Trace(t) = &f.traces[0] else {
+            panic!("TraceError")
+        };
+        qlog_core::congestion::derive(&f, t, 0)
+    }
+
+    #[test]
+    fn pick_takes_the_nearest_marker_within_the_radius() {
+        let sent = Series::new(vec![[0.0, 0.0], [10.0, 0.0]], vec![1, 2]);
+        let lost = Series::new(vec![[4.0, 0.0]], vec![9]);
+        let markers = [&sent, &lost];
+        // Screen distance = data distance here.
+        let at = |x: f64| move |p: [f64; 2]| (p[0] - x).abs() + p[1].abs();
+        assert_eq!(pick(&markers, -100.0, 100.0, at(3.0)), Some(9));
+        assert_eq!(pick(&markers, -100.0, 100.0, at(9.0)), Some(2));
+        // Nothing within CLICK_RADIUS.
+        assert_eq!(pick(&markers, -100.0, 100.0, at(30.0)), None);
+        // Only the window counts.
+        assert_eq!(pick(&markers, 5.0, 100.0, at(4.0)), Some(2));
+    }
+
+    #[test]
+    fn state_colors_are_stable_and_translucent() {
+        assert_eq!(state_color("recovery"), state_color("recovery"));
+        assert_ne!(state_color("recovery"), state_color("slow_start"));
+        assert!(state_color("65539").a() < 255);
+    }
+
+    #[test]
+    fn the_view_paints_on_its_own_layer() {
+        let d = data();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut shapes = 0;
+        let mut rect = egui::Rect::NOTHING;
+        // Two passes: egui_plot lays out on the first.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    rect = show(ui, &d).0;
+                });
+                shapes = ui
+                    .ctx()
+                    .graphics(|g| g.get(layer()).map_or(0, |l| l.all_entries().len()));
+            });
+            out.textures_delta.clear();
+        }
+        assert!(rect.width() > 700.0 && rect.height() > 500.0, "{rect:?}");
+        // The view's layer paints after (above) the panels' background layer.
+        let order: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
+        let at = |l: LayerId| order.iter().position(|&x| x == l);
+        assert!(at(layer()) > at(LayerId::background()), "{order:?}");
+        // Background, three plots with their axes, legends, markers and lines.
+        assert!(shapes > 30, "{shapes} shapes on the view's layer");
+    }
+}

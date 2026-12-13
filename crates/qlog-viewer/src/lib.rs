@@ -2,5 +2,6 @@
 //! qlog drafts. The binary (main.rs) only parses arguments and starts the app.
 
 pub mod app;
+pub mod congestion_view;
 pub mod event_list;
 pub mod loader;

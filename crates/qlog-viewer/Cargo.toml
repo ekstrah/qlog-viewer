@@ -9,4 +9,5 @@ qlog-core = { path = "../qlog-core" }
 eframe = "0.38.0"
 egui = "0.38.0"
 egui_extras = "0.38.0"
+egui_plot = "0.39.0"
 rfd = "0.18.0"
