@@ -1,5 +1,8 @@
 //! qlog-viewer binary: parses arguments and starts the app.
 
+// Release builds on Windows open no console window next to the app.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 
 use qlog_viewer::app::App;
