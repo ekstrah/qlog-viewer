@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
 use qlog_core::trace::{VantagePointFlow, VantagePointType};
-use qlog_core::{Format, LoadedFile, Trace, TraceEntry};
+use qlog_core::{FileError, Format, LoadedFile, Trace, TraceEntry, WarningKind};
 
 fn fixture(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -14,6 +14,10 @@ fn fixture(rel: &str) -> PathBuf {
 
 fn open(rel: &str) -> LoadedFile {
     qlog_core::open(&fixture(rel), &AtomicU64::new(0)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+fn open_err(rel: &str) -> FileError {
+    qlog_core::open(&fixture(rel), &AtomicU64::new(0)).unwrap_err()
 }
 
 fn trace(f: &LoadedFile, i: usize) -> &Trace {
@@ -202,4 +206,187 @@ fn mp00_examples_keep_path_ids() {
     let f = open("draft/mp00-correlation.qlog");
     assert_eq!(paths(trace(&f, 0)), vec![Some(0), Some(1), Some(0)]);
     assert_eq!(paths(trace(&f, 1)), vec![Some(1)]);
+}
+
+// ---- tests/fixtures/edge: hand-made edge cases ----
+
+#[test]
+fn edge_file_errors() {
+    assert!(matches!(
+        open_err("edge/not-qlog.json"),
+        FileError::MissingFileSchema
+    ));
+    assert!(matches!(
+        open_err("edge/old-0.3.qlog"),
+        FileError::OldFormat
+    ));
+    assert!(matches!(
+        open_err("edge/old-0.4.sqlog"),
+        FileError::OldFormat
+    ));
+    assert!(matches!(
+        open_err("edge/does-not-exist.qlog"),
+        FileError::Io(_)
+    ));
+}
+
+#[test]
+fn edge_truncated_files_keep_complete_events() {
+    for rel in ["edge/truncated.qlog", "edge/truncated.sqlog"] {
+        let f = open(rel);
+        assert!(f.truncated, "{rel}");
+        let t = trace(&f, 0);
+        assert!(t.truncated, "{rel}");
+        assert_eq!(
+            names(t),
+            vec!["quic:packet_sent", "quic:packet_received"],
+            "{rel}"
+        );
+    }
+    let f = open("edge/truncated-before-common-fields.qlog");
+    let t = trace(&f, 0);
+    assert!(t.truncated && t.meta.common_fields.is_none());
+    assert_eq!(t.events.time_ms, vec![3.0]);
+}
+
+#[test]
+fn edge_structure_variants() {
+    let f = open("edge/no-traces.qlog");
+    assert!(f.traces.is_empty() && f.warnings.is_empty());
+    let f = open("edge/traces-before-file-schema.qlog");
+    assert_eq!(trace(&f, 0).events.len(), 1);
+    assert!(f.warnings.is_empty());
+    let f = open("edge/seq-empty-records-crlf.sqlog");
+    let t = trace(&f, 0);
+    assert_eq!(names(t), vec!["quic:packet_sent", "quic:packet_received"]);
+    assert!(!f.truncated && t.warnings.is_empty());
+    let f = open("edge/bom-whitespace.qlog");
+    assert_eq!(trace(&f, 0).events.len(), 1);
+}
+
+#[test]
+fn edge_trace_errors_sit_beside_traces() {
+    // main-schema-15 §4.3: TraceError entries live in `traces` next to traces.
+    let f = open("edge/trace-error.qlog");
+    assert_eq!(f.traces.len(), 3);
+    let TraceEntry::Error(e) = &f.traces[0] else {
+        panic!("entry 0 is not a TraceError")
+    };
+    assert_eq!(e.error_description, "File could not be found");
+    assert_eq!(e.uri.as_deref(), Some("/srv/traces/today/latest.qlog"));
+    assert_eq!(
+        e.vantage_point.as_ref().map(|v| v.kind),
+        Some(VantagePointType::Server)
+    );
+    let TraceEntry::Error(e) = &f.traces[1] else {
+        panic!("entry 1 is not a TraceError")
+    };
+    assert_eq!(e.error_description, r#"["not","text"]"#);
+    assert_eq!(f.warnings.count(WarningKind::MalformedTraceField), 1);
+    assert_eq!(trace(&f, 2).events.len(), 1);
+}
+
+#[test]
+fn edge_unknown_events_and_fields_are_not_warnings() {
+    let f = open("edge/unknown-events-fields.qlog");
+    let t = trace(&f, 0);
+    assert!(
+        f.warnings.is_empty() && t.warnings.is_empty(),
+        "{:?}",
+        t.warnings
+    );
+    assert_eq!(
+        names(t),
+        vec![
+            "pickle:lilly",
+            "quic:packet_sent",
+            "no_namespace",
+            "quic:packet_sent"
+        ]
+    );
+    assert_eq!(summary(&f, t, 3), "1RTT #2 · future_frame");
+}
+
+#[test]
+fn edge_time_rules() {
+    let f = open("edge/out-of-order.qlog");
+    let t = trace(&f, 0);
+    assert_eq!(names(t), vec!["quic:b", "quic:d", "quic:a", "quic:c"]);
+    assert_eq!(t.warnings.count(WarningKind::NotTimeOrdered), 1);
+
+    let f = open("edge/relative-time.qlog");
+    let t = trace(&f, 0);
+    assert_eq!(t.events.time_ms, vec![100.0, 105.0, 200.0, 201.0, 300.0]);
+    assert_eq!(t.warnings.count(WarningKind::UnknownTimeFormat), 1);
+
+    let f = open("edge/reference-time.qlog");
+    let t = trace(&f, 0);
+    assert_eq!(t.events.time_ms, vec![2.0, 102.0]);
+    assert!(t.warnings.is_empty());
+    assert_eq!(trace(&f, 1).warnings.count(WarningKind::MonotonicEpoch), 1);
+}
+
+#[test]
+fn edge_key_order() {
+    let f = open("edge/key-order.qlog");
+    let t = trace(&f, 0);
+    assert!(f.warnings.is_empty() && t.warnings.is_empty());
+    assert_eq!(t.events.time_ms, vec![10.0, 15.0]);
+    assert_eq!(t.groups, vec!["".to_string(), "conn-1".into()]);
+    assert_eq!(paths(t), vec![Some(2), Some(0)]);
+    assert_eq!(
+        t.meta.vantage_point.as_ref().unwrap().kind,
+        VantagePointType::Server
+    );
+}
+
+#[test]
+fn edge_integers_as_strings() {
+    let f = open("edge/ijson-strings.qlog");
+    let t = trace(&f, 0);
+    assert_eq!(paths(t), vec![Some(3), Some(3)]);
+    assert_eq!(summary(&f, t, 0), "1RTT #18446744073709551615 · 1252 B");
+}
+
+#[test]
+fn edge_groups_and_paths() {
+    let f = open("edge/groups-paths.qlog");
+    let t = trace(&f, 0);
+    assert_eq!(
+        t.groups,
+        vec!["".to_string(), "conn-a".into(), "conn-b".into()]
+    );
+    assert_eq!(t.events.group, vec![1, 2, 1, 0]);
+    assert_eq!(paths(t), vec![None, Some(0), Some(1), None]);
+    assert_eq!(paths(trace(&f, 1)), vec![Some(5), Some(0)]);
+}
+
+#[test]
+fn edge_vantage_points() {
+    let f = open("edge/vantage.qlog");
+    assert!(trace(&f, 0).meta.vantage_point.is_none());
+    let vp = trace(&f, 1).meta.vantage_point.clone().unwrap();
+    assert_eq!(
+        (vp.kind, vp.flow),
+        (VantagePointType::Network, Some(VantagePointFlow::Unknown))
+    );
+}
+
+/// Spec §3.5, §10.2: non-UTF-8 paths open exactly.
+#[cfg(unix)]
+#[test]
+fn non_utf8_path_opens() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(format!("qlog-core-nonutf8-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(OsStr::from_bytes(b"trace-\xff.qlog"));
+    if std::fs::copy(fixture("draft/main15-qlogfile.qlog"), &path).is_err() {
+        // Some filesystems (e.g. APFS) reject non-UTF-8 names; nothing to test there.
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+    let f = qlog_core::open(&path, &AtomicU64::new(0)).unwrap();
+    assert_eq!(f.traces.len(), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,0 +1,4 @@
+{"file_schema": "urn:ietf:params:qlog:file:sequential", "serialization_format": "application/qlog+json-seq", "trace": {"event_schemas": ["urn:ietf:params:qlog:events:quic"]}}
+{"time": 1, "name": "quic:packet_sent", "data": {}}
+{"time": 2, "name": "quic:packet_received", "data": {}}
+{"time": 3, "name": "quic:pack

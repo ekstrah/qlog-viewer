@@ -1,0 +1,3 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [{"events": [
+  {"time": 3, "name": "quic:a", "data": {}},
+  {"time": 4, "na

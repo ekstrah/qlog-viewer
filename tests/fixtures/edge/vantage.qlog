@@ -1,0 +1,4 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"title": "no vantage point", "event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": []},
+ {"title": "network, flow unknown", "vantage_point": {"name": "tap", "type": "network", "flow": "unknown"}, "event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": []}
+]}

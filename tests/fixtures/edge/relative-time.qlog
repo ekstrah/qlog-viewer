@@ -1,0 +1,9 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [{"event_schemas": ["urn:ietf:params:qlog:events:quic"],
+ "common_fields": {"time_format": "relative_to_previous_event"},
+ "events": [
+  {"time": 100, "name": "quic:a", "data": {}},
+  {"time": 5, "name": "quic:b", "data": {}},
+  {"time": 200, "time_format": "relative_to_epoch", "name": "quic:c", "data": {}},
+  {"time": 1, "name": "quic:d", "data": {}},
+  {"time": 300, "time_format": "relative_to_moon", "name": "quic:e", "data": {}}
+]}]}

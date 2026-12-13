@@ -1,0 +1,10 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained",
+ "serialization_format": "application/qlog+json",
+ "traces": [
+  {"error_description": "File could not be found",
+   "uri": "/srv/traces/today/latest.qlog",
+   "vantage_point": {"type": "server"}},
+  {"error_description": ["not", "text"]},
+  {"event_schemas": ["urn:ietf:params:qlog:events:quic"],
+   "events": [{"time": 1, "name": "quic:packet_sent", "data": {}}]}
+ ]}

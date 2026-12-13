@@ -1,0 +1,8 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "custom_root": {"x": 1}, "traces": [{"event_schemas": ["urn:ietf:params:qlog:events:quic"], "custom_trace": [1, 2],
+ "common_fields": {"odcid": "abc", "custom_common": true},
+ "events": [
+  {"time": 1, "name": "pickle:lilly", "data": {"brine": 3}},
+  {"time": 2, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 1}, "future_field": "x"}, "custom_event_field": {"y": 2}},
+  {"time": 3, "name": "no_namespace", "data": {}},
+  {"time": 4, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 2}, "frames": [{"frame_type": "future_frame", "raw": {"length": 7}}]}}
+]}]}

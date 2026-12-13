@@ -1,0 +1,7 @@
+{"traces": [{"events": [
+  {"time": 10, "name": "quic:a", "data": {}},
+  {"time": 5, "name": "quic:b", "data": {}, "path_id": 0}
+ ],
+ "common_fields": {"time_format": "relative_to_previous_event", "group_id": "conn-1", "path_id": 2},
+ "vantage_point": {"type": "server"}, "event_schemas": ["urn:ietf:params:qlog:events:quic"]}],
+ "file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json"}

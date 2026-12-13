@@ -1,0 +1,9 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"event_schemas": ["urn:ietf:params:qlog:events:quic"], "common_fields": {"reference_time": {"clock_type": "system", "epoch": "2019-03-29T22:55:53.572Z"}}, "events": [
+  {"time": 2, "name": "quic:a", "data": {}},
+  {"time": 2, "name": "quic:b", "data": {}, "reference_time": {"clock_type": "system", "epoch": "2019-03-29T22:55:53.672Z"}}
+ ]},
+ {"event_schemas": ["urn:ietf:params:qlog:events:quic"], "common_fields": {"reference_time": {"clock_type": "monotonic", "epoch": "2024-10-10T10:10:10.000Z"}}, "events": [
+  {"time": 0, "name": "quic:a", "data": {}}
+ ]}
+]}

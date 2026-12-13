@@ -1,0 +1,2 @@
+{"qlog_version": "0.4", "qlog_format": "JSON-SEQ", "trace": {"vantage_point": {"type": "client"}}}
+{"time": 1, "name": "transport:packet_sent", "data": {}}

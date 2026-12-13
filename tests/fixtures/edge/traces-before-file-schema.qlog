@@ -1,0 +1,2 @@
+{"traces": [{"event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [{"time": 1, "name": "quic:packet_sent", "data": {}}]}],
+ "serialization_format": "application/qlog+json", "file_schema": "urn:ietf:params:qlog:file:contained"}

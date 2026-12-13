@@ -1,0 +1,12 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"title": "groups", "event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [
+  {"time": 1, "name": "quic:a", "data": {}, "group_id": "conn-a"},
+  {"time": 2, "name": "quic:a", "data": {}, "group_id": "conn-b", "path_id": 0},
+  {"time": 3, "name": "quic:a", "data": {}, "group_id": "conn-a", "path_id": 1},
+  {"time": 4, "name": "quic:a", "data": {}}
+ ]},
+ {"title": "common path", "event_schemas": ["urn:ietf:params:qlog:events:quic"], "common_fields": {"path_id": 5}, "events": [
+  {"time": 1, "name": "quic:a", "data": {}},
+  {"time": 2, "name": "quic:a", "data": {}, "path_id": 0}
+ ]}
+]}
