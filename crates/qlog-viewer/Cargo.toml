@@ -7,3 +7,4 @@ edition = "2024"
 qlog-core = { path = "../qlog-core" }
 eframe = "0.38.0"
 egui = "0.38.0"
+egui_extras = "0.38.0"
