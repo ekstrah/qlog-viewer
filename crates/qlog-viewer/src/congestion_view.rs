@@ -7,7 +7,7 @@ use egui_plot::{
     Axis, Corner, ItemId, ItemIdSet, Legend, Line, MarkerShape, Plot, PlotMemory, PlotPoint,
     PlotUi, Points, Span,
 };
-use qlog_core::congestion::CongestionData;
+use qlog_core::congestion::{CongestionData, StateBand};
 use qlog_core::lod::Series;
 
 /// How far from a marker, in points, a click still selects it.
@@ -186,8 +186,12 @@ fn window(pui: &PlotUi) -> (f64, f64, usize) {
 }
 
 /// congestion_state_updated `new` as labeled background bands (spec §6.3).
+/// Only the bands that reach the visible range and are at least one point
+/// wide are drawn (spec §7).
 fn bands(pui: &mut PlotUi, d: &CongestionData) {
-    for s in &d.states {
+    let (lo, hi, _) = window(pui);
+    let point = pui.transform().dvalue_dpos()[0].abs();
+    for s in visible_bands(&d.states, lo, hi, point) {
         pui.span(
             Span::new(s.state.as_str(), s.start_ms..=s.end_ms)
                 .axis(Axis::X)
@@ -196,6 +200,24 @@ fn bands(pui: &mut PlotUi, d: &CongestionData) {
                 .label_align(Align2::LEFT_TOP),
         );
     }
+}
+
+/// The `states` that overlap `lo..=hi` and are at least `min_width` wide.
+/// Bands are consecutive (`start_ms` and `end_ms` both ascend), so two binary
+/// searches find the overlapping run.
+fn visible_bands(
+    states: &[StateBand],
+    lo: f64,
+    hi: f64,
+    min_width: f64,
+) -> impl Iterator<Item = &StateBand> {
+    let from = states.partition_point(|s| s.end_ms < lo);
+    let to = states.partition_point(|s| s.start_ms <= hi);
+    states
+        .get(from..to.max(from))
+        .unwrap_or_default()
+        .iter()
+        .filter(move |s| s.end_ms - s.start_ms >= min_width)
 }
 
 /// The marker series whose legend entry is not hidden. egui_plot keeps the
@@ -389,5 +411,28 @@ mod tests {
         assert_eq!(pick_with(&Default::default()), Some(9));
         let hidden: egui_plot::ItemIdSet = [egui_plot::ItemId::new("lost")].into_iter().collect();
         assert_eq!(pick_with(&hidden), Some(1));
+    }
+
+    #[test]
+    fn only_bands_that_reach_the_screen_are_drawn() {
+        let band = |start_ms: f64, end_ms: f64| qlog_core::congestion::StateBand {
+            start_ms,
+            end_ms,
+            state: String::new(),
+            row: 0,
+        };
+        let bands = [
+            band(0.0, 10.0),  // before the window
+            band(10.0, 20.0), // crosses the left edge
+            band(20.0, 20.4), // narrower than one point
+            band(20.4, 30.0), // inside
+            band(30.0, 40.0), // crosses the right edge
+            band(40.0, 50.0), // after the window
+        ];
+        // The window is 15..=35 and one point is 0.5 ms.
+        let kept: Vec<f64> = visible_bands(&bands, 15.0, 35.0, 0.5)
+            .map(|b| b.start_ms)
+            .collect();
+        assert_eq!(kept, [10.0, 20.4, 30.0]);
     }
 }
