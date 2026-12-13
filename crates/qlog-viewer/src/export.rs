@@ -615,4 +615,24 @@ mod tests {
         assert_eq!(escape("\u{0}\u{8}\u{B}\u{C}\u{E}\u{1F}\u{FFFF}"), "");
         assert_eq!(escape("a\tb\nc\rd&\"e>"), "a\tb\nc\rd&amp;&quot;e&gt;");
     }
+
+    #[test]
+    fn bands_are_closed_paths_out_along_the_top_and_back_along_the_bottom() {
+        use egui::epaint::{BandPoint, BandShape};
+        let band = BandShape::filled(
+            vec![
+                BandPoint::new(0.0, 10.0..=20.0),
+                BandPoint::new(5.0, 12.0..=30.0),
+            ],
+            Color32::RED,
+        );
+        let s = one(Shape::Band(band));
+        assert!(
+            s.contains(
+                r#"<path d="M 0.00 10.00 L 5.00 12.00 L 5.00 30.00 L 0.00 20.00 Z" fill="rgb(255,0,0)" stroke="none"/>"#
+            ),
+            "{s}"
+        );
+        assert_eq!(s.matches("<path").count(), 1);
+    }
 }
