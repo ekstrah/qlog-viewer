@@ -16,9 +16,9 @@ const CLICK_RADIUS: f64 = 8.0;
 /// The width of every plot's y axis, in points, so the three plots' frames
 /// start at the same x. Measured with egui_plot's tick font: 88 holds an
 /// 8-digit packet count (85.4), the widest default label; "999.5 MB" and RTT
-/// labels are narrower. Some stacks log ssthresh as u64::MAX and the window
-/// plot opens on cwnd and bytes_in_flight, so huge labels only appear when
-/// zoomed far out, where egui_plot may widen that one axis.
+/// labels are narrower. Some stacks log ssthresh as u64::MAX, but the window
+/// plot opens on cwnd and bytes_in_flight and cannot zoom out past that, so
+/// an ssthresh above its top stays off the chart and its labels never appear.
 const Y_AXIS_WIDTH: f32 = 88.0;
 
 /// The layer the view paints on (spec §7). Export reads it back (spec §8).
