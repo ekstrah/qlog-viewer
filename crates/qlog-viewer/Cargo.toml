@@ -10,4 +10,5 @@ eframe = "0.38.0"
 egui = "0.38.0"
 egui_extras = "0.38.0"
 egui_plot = "0.39.0"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 rfd = "0.18.0"

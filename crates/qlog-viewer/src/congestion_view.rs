@@ -431,7 +431,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        let mut shapes = 0;
+        let mut shapes = Vec::new();
         let mut rect = egui::Rect::NOTHING;
         // Two passes: egui_plot lays out on the first.
         for _ in 0..2 {
@@ -439,9 +439,12 @@ mod tests {
                 egui::CentralPanel::default().show(ui, |ui| {
                     rect = show(ui, &d).0;
                 });
-                shapes = ui
-                    .ctx()
-                    .graphics(|g| g.get(layer()).map_or(0, |l| l.all_entries().len()));
+                // Read back as export does (spec §8), at the end of the pass.
+                shapes = ui.ctx().graphics(|g| {
+                    g.get(layer())
+                        .map(|l| l.all_entries().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                });
             });
             out.textures_delta.clear();
         }
@@ -451,6 +454,17 @@ mod tests {
         let at = |l: LayerId| order.iter().position(|&x| x == l);
         assert!(at(layer()) > at(LayerId::background()), "{order:?}");
         // Background, three plots with their axes, legends, markers and lines.
-        assert!(shapes > 30, "{shapes} shapes on the view's layer");
+        assert!(
+            shapes.len() > 30,
+            "{} shapes on the view's layer",
+            shapes.len()
+        );
+        let svg = crate::export::svg(&shapes, rect);
+        assert!(svg.contains(">time (ms)</tspan>"), "no axis label");
+        assert!(
+            svg.contains(">congestion_window</tspan>"),
+            "no legend entry"
+        );
+        assert!(svg.matches("<path").count() > 3, "no lines");
     }
 }

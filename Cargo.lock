@@ -2799,6 +2799,7 @@ dependencies = [
  "egui",
  "egui_extras",
  "egui_plot",
+ "image",
  "qlog-core",
  "rfd",
 ]
