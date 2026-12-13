@@ -645,10 +645,12 @@ mod tests {
             &sent(-1e308, "initial", 0, 100),
             &sent(0.0, "initial", 1, 100),
             &sent(1e308, "initial", 2, 100),
+            &recv_ack(1e308, "initial", "[[0,1]]"),
         ]);
         let d = derive0(&f);
         assert!(d.end_ms.is_finite());
-        assert_eq!(d.warnings.count(WarningKind::RelativeTimeOverflow), 1);
+        assert!(d.acked.pts.is_empty());
+        assert_eq!(d.warnings.count(WarningKind::RelativeTimeOverflow), 2);
         assert_eq!(d.warnings.count(WarningKind::TimeNotFinite), 0);
         assert_eq!(d.sent.pts.len(), 2);
         assert!(d.sent.pts.iter().all(|p| p[0].is_finite()));
