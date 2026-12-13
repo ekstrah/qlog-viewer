@@ -342,8 +342,13 @@ fn stroke(width: f32, color: Color32) -> String {
     format!(r#"{} stroke-width="{width:.2}""#, paint("stroke", color))
 }
 
+/// Escapes text for SVG, dropping the characters XML 1.0 forbids even when
+/// escaped (§2.2 Char): a qlog string may hold any of them.
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
+    s.chars()
+        .filter(|c| !matches!(c, '\0'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}'))
+        .collect::<String>()
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -602,5 +607,12 @@ mod tests {
         assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 255]);
         let off = Rect::from_min_size(pos2(50.0, 50.0), vec2(2.0, 2.0));
         assert!(write_png(&path, &shot, off, 1.0).is_err());
+    }
+
+    #[test]
+    fn escape_drops_characters_xml_forbids() {
+        assert_eq!(escape("slow\u{1}start\u{FFFE}<"), "slowstart&lt;");
+        assert_eq!(escape("\u{0}\u{8}\u{B}\u{C}\u{E}\u{1F}\u{FFFF}"), "");
+        assert_eq!(escape("a\tb\nc\rd&\"e>"), "a\tb\nc\rd&amp;&quot;e&gt;");
     }
 }
