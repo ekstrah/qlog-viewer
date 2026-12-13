@@ -4,8 +4,8 @@
 
 use egui::{Align2, Color32, Id, LayerId, Order, UiBuilder};
 use egui_plot::{
-    Axis, Corner, ItemId, ItemIdSet, Legend, Line, MarkerShape, Plot, PlotMemory, PlotPoint,
-    PlotUi, Points, Span,
+    Axis, Corner, HoverPosition, ItemId, ItemIdSet, Legend, Line, MarkerShape, Plot, PlotMemory,
+    PlotPoint, PlotUi, Points, Span,
 };
 use qlog_core::congestion::{CongestionData, StateBand};
 use qlog_core::lod::Series;
@@ -57,13 +57,13 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     let gap = ui.spacing().item_spacing.y;
     let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
     let end = d.end_ms.max(1e-3);
-    let plot = |id: &str, y_label: &str, series: &[&Series]| {
+    let plot = |id: &str, y_label: &str, series: &[&Series], bytes: bool| {
         let top = series
             .iter()
             .filter_map(|s| s.y_range())
             .map(|r| r[1])
             .fold(0.0, f64::max);
-        Plot::new(id)
+        let p = Plot::new(id)
             .id(plot_id(id, key))
             .height(height)
             .link_axis(link, [true, false])
@@ -72,7 +72,13 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             .x_axis_label("time (ms)")
             .y_axis_label(y_label)
             .default_x_bounds(0.0, end)
-            .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 })
+            .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 });
+        if bytes {
+            p.y_axis_formatter(|mark, _| bytes_label(mark.value, mark.step_size))
+                .label_formatter(byte_hover)
+        } else {
+            p
+        }
     };
 
     let markers = [
@@ -83,7 +89,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     ];
     let marker_series = markers.map(|(_, s)| s);
     let y_label = if d.y_is_bytes { "bytes" } else { "packets" };
-    let clicked = plot("congestion data", y_label, &marker_series)
+    let clicked = plot("congestion data", y_label, &marker_series, d.y_is_bytes)
         .show(ui, |pui| {
             bands(pui, d);
             let (lo, hi, max) = window(pui);
@@ -127,7 +133,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         .inner;
 
     let window_series = [&d.cwnd, &d.bytes_in_flight, &d.ssthresh];
-    plot("congestion window", "bytes", &window_series).show(ui, |pui| {
+    plot("congestion window", "bytes", &window_series, true).show(ui, |pui| {
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["congestion_window", "bytes_in_flight", "ssthresh"]
@@ -139,7 +145,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     });
 
     let rtt_series = [&d.min_rtt, &d.smoothed_rtt, &d.latest_rtt, &d.rtt_variance];
-    plot("congestion rtt", "ms", &rtt_series).show(ui, |pui| {
+    plot("congestion rtt", "ms", &rtt_series, false).show(ui, |pui| {
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["min_rtt", "smoothed_rtt", "latest_rtt", "rtt_variance"]
@@ -150,6 +156,90 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         }
     });
     clicked
+}
+
+const UNITS: [(&str, f64); 5] = [
+    ("B", 1.0),
+    ("kB", 1e3),
+    ("MB", 1e6),
+    ("GB", 1e9),
+    ("TB", 1e12),
+];
+
+/// `x` with `decimals` decimals, trailing zeros and a trailing "." trimmed.
+fn trimmed(x: f64, decimals: usize) -> String {
+    let s = format!("{x:.decimals$}");
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        s
+    }
+}
+
+/// A byte count as an axis tick label, in the decimal unit (B, kB, MB, GB,
+/// TB) that suits the tick `step`, so all ticks of an axis share one unit.
+fn bytes_label(value: f64, step: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let (name, unit) = UNITS
+        .iter()
+        .rev()
+        .find(|(_, u)| *u <= 10.0 * step)
+        .copied()
+        .unwrap_or(UNITS[0]);
+    let scaled = step / unit;
+    let decimals = (0..=3)
+        .find(|d| {
+            let x = scaled * 10f64.powi(*d);
+            (x - x.round()).abs() < 1e-6
+        })
+        .unwrap_or(3);
+    format!("{} {name}", trimmed(value / unit, decimals as usize))
+}
+
+/// A byte count for the hover readout, with 3 significant digits.
+fn bytes_value(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    let (name, unit) = UNITS
+        .iter()
+        .rev()
+        .find(|(_, u)| *u <= value.abs())
+        .copied()
+        .unwrap_or(UNITS[0]);
+    let x = value / unit;
+    let decimals = if x.abs() < 10.0 {
+        2
+    } else if x.abs() < 100.0 {
+        1
+    } else {
+        0
+    };
+    format!("{} {name}", trimmed(x, decimals))
+}
+
+/// The hover label of a byte plot: the series name if any, x in ms, y in
+/// byte units.
+fn byte_hover(pos: &HoverPosition<'_>) -> Option<String> {
+    Some(match pos {
+        HoverPosition::NearDataPoint {
+            plot_name,
+            position,
+            ..
+        } => format!(
+            "{plot_name}\nx = {:.3} ms\ny = {}",
+            position.x,
+            bytes_value(position.y)
+        ),
+        HoverPosition::Elsewhere { position } => {
+            format!("x = {:.3} ms\ny = {}", position.x, bytes_value(position.y))
+        }
+    })
 }
 
 /// Identifies a dataset by its content. The plots' ids and the x link group
@@ -316,6 +406,25 @@ mod view_tests {
             });
             out.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn byte_ticks_share_one_unit_chosen_by_the_step() {
+        assert_eq!(bytes_label(0.0, 1e9), "0");
+        assert_eq!(bytes_label(1000.0, 1000.0), "1 kB");
+        assert_eq!(bytes_label(1_250_000.0, 250_000.0), "1.25 MB");
+        assert_eq!(bytes_label(1_500_000.0, 250_000.0), "1.5 MB");
+        assert_eq!(bytes_label(4e9, 1e9), "4 GB");
+        assert_eq!(bytes_label(5e8, 5e8), "0.5 GB");
+        assert_eq!(bytes_label(-2000.0, 1000.0), "-2 kB");
+        assert_eq!(bytes_label(f64::NAN, 1000.0), "");
+    }
+
+    #[test]
+    fn a_byte_readout_has_three_significant_digits() {
+        assert_eq!(bytes_value(2_733_000_000.0), "2.73 GB");
+        assert_eq!(bytes_value(999.0), "999 B");
+        assert_eq!(bytes_value(1_500_000.0), "1.5 MB");
     }
 
     #[test]
