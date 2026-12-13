@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 
 use crate::file::{self, FileError, Format, Parsed, is_ws, salvage, span_len};
@@ -182,7 +181,7 @@ impl<'a> Walker<'a, '_> {
     fn traces(&mut self, root: &mut Root) -> Result<(), Stop> {
         if self.peek() != Some(b'[') {
             let at = self.pos as u64;
-            self.value::<IgnoredAny>()?;
+            self.value::<Value>()?;
             root.parsed
                 .warnings
                 .add(WarningKind::MalformedTraces, Some(at));
@@ -209,7 +208,7 @@ impl<'a> Walker<'a, '_> {
     fn trace(&mut self, root: &mut Root) -> Result<(), Stop> {
         if self.peek() != Some(b'{') {
             let at = self.pos as u64;
-            self.value::<IgnoredAny>()?;
+            self.value::<Value>()?;
             root.parsed
                 .warnings
                 .add(WarningKind::MalformedTraces, Some(at));
@@ -263,7 +262,7 @@ impl<'a> Walker<'a, '_> {
     fn events(&mut self, builder: &mut TraceBuilder, warnings: &mut Warnings) -> Result<(), Stop> {
         if self.peek() != Some(b'[') {
             let at = self.pos as u64;
-            self.value::<IgnoredAny>()?;
+            self.value::<Value>()?;
             warnings.add(WarningKind::MalformedTraceField, Some(at));
             return Ok(());
         }
@@ -474,6 +473,23 @@ mod tests {
             assert!(p.truncated, "cut {cut}");
             assert_eq!(p.warnings.count(WarningKind::InvalidJson), 0, "cut {cut}");
         }
+    }
+
+    #[test]
+    fn a_file_cut_off_inside_a_skipped_number_is_truncated_not_invalid() {
+        for tail in [
+            r#""traces": -"#.to_string(),
+            r#""traces": [1."#.to_string(),
+            format!(r#""traces": [{{{SCHEMAS}, "events": 1e"#),
+        ] {
+            let p = parsed(&format!("{{{HEADER}, {tail}"));
+            assert!(p.truncated, "{tail}");
+            assert_eq!(p.warnings.count(WarningKind::InvalidJson), 0, "{tail}");
+        }
+        // A real syntax error on the same path is still invalid JSON.
+        let p = parsed(&format!(r#"{{{HEADER}, "traces": -x}}"#));
+        assert!(p.truncated);
+        assert_eq!(p.warnings.count(WarningKind::InvalidJson), 1);
     }
 
     #[test]
