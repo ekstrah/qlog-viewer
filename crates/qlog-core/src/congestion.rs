@@ -295,8 +295,15 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
     let mut rows: HashMap<Kind, Vec<u32>> = HashMap::new();
     let mut last = None;
     let mut last_packet = None;
+    let mut warnings = Warnings::default();
     for row in 0..ix.len() {
         if ix.group[row] != group {
+            continue;
+        }
+        // Two finite times far apart (-1e308, 1e308) differ by infinity; such
+        // an event cannot be placed on the time axis (main-schema-15 §7.1).
+        if !(ix.time_ms[row] - base).is_finite() {
+            warnings.add(WarningKind::TimeNotFinite, Some(ix.offset[row]));
             continue;
         }
         last = Some(row);
@@ -316,6 +323,7 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
     let path_of = |row: u32| ix.path_id(row as usize);
     let mut d = CongestionData {
         end_ms: last.map_or(0.0, |r| ix.time_ms[r] - base),
+        warnings,
         ..Default::default()
     };
     let w = &mut d.warnings;
@@ -628,6 +636,21 @@ mod tests {
             let d = derive(&f, t, g);
             assert!(d.sent.pts.iter().all(|p| p[0].is_finite()));
         }
+    }
+
+    #[test]
+    fn infinite_relative_times_are_skipped() {
+        // The base is -1e308, so the event at 1e308 is 2e308 (inf) after it.
+        let f = file(&[
+            &sent(-1e308, "initial", 0, 100),
+            &sent(0.0, "initial", 1, 100),
+            &sent(1e308, "initial", 2, 100),
+        ]);
+        let d = derive0(&f);
+        assert!(d.end_ms.is_finite());
+        assert_eq!(d.warnings.count(WarningKind::TimeNotFinite), 1);
+        assert_eq!(d.sent.pts.len(), 2);
+        assert!(d.sent.pts.iter().all(|p| p[0].is_finite()));
     }
 
     fn ys(s: &Series) -> Vec<f64> {
