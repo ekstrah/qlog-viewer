@@ -1,7 +1,7 @@
 //! The app shell (spec §6.1): files and traces on the left, the event list in
 //! the middle, event detail on the right, warnings at the bottom.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use qlog_core::trace::VantagePointType;
@@ -18,6 +18,8 @@ enum FileState {
 
 struct FileSlot {
     path: PathBuf,
+    /// The path that identifies this file: canonical when the file exists.
+    key: PathBuf,
     state: FileState,
     /// Event count per group, per trace entry (empty for a TraceError).
     group_counts: Vec<Vec<u64>>,
@@ -77,13 +79,39 @@ impl App {
     }
 
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let key = file_key(&path);
+        if let Some(i) = self.files.iter().position(|f| f.key == key) {
+            self.focus(i);
+            return;
+        }
         let ctx = ctx.clone();
         let loading = Loading::spawn(path.clone(), move || ctx.request_repaint());
         self.files.push(FileSlot {
             path,
+            key,
             state: FileState::Loading(loading),
             group_counts: Vec::new(),
         });
+    }
+
+    /// Selects the first trace of an already open file. A file that is still
+    /// loading, failed, or has no trace stays as it is in the file list.
+    fn focus(&mut self, file: usize) {
+        let Some(slot) = self.files.get(file) else {
+            return;
+        };
+        let FileState::Loaded(f) = &slot.state else {
+            return;
+        };
+        let Some(trace) = f
+            .traces
+            .iter()
+            .position(|t| matches!(t, TraceEntry::Trace(_)))
+        else {
+            return;
+        };
+        let group = trace_default_group(slot.group_counts.get(trace).map_or(&[], Vec::as_slice));
+        self.select(Selection { file, trace, group });
     }
 
     fn poll_loaders(&mut self, ctx: &egui::Context) {
@@ -420,6 +448,12 @@ impl App {
     }
 }
 
+/// The path that identifies a file, so the same file opened by two paths is
+/// seen as one: canonical when it exists, else the path as given.
+fn file_key(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// What clicking a trace row selects: all groups when it has more than one
 /// group with events, otherwise its only group (spec §3.4).
 fn trace_default_group(counts: &[u64]) -> Option<u32> {
@@ -538,5 +572,51 @@ mod tests {
         assert_eq!(trace_default_group(&[3]), Some(0));
         assert_eq!(trace_default_group(&[0, 0]), Some(0));
         assert_eq!(trace_default_group(&[]), Some(0));
+    }
+
+    #[test]
+    fn same_file_opens_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "qlog-viewer-{}-same_file_opens_once",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.qlog");
+        std::fs::write(
+            &path,
+            r#"{"file_schema":"urn:ietf:params:qlog:file:contained","serialization_format":"application/qlog+json","traces":[{"events":[{"time":1,"name":"quic:a","data":{}}]}]}"#,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Vec::new());
+        app.open(&ctx, path.clone());
+        app.open(&ctx, dir.join(".").join("a.qlog"));
+        assert_eq!(app.files.len(), 1);
+        let start = std::time::Instant::now();
+        while !matches!(app.files[0].state, FileState::Loaded(_)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "loader timed out"
+            );
+            app.poll_loaders(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.open(&ctx, path);
+        assert_eq!(app.files.len(), 1);
+        assert_eq!(
+            app.selection,
+            Some(Selection {
+                file: 0,
+                trace: 0,
+                group: Some(0)
+            })
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_files_are_keyed_by_their_path() {
+        let p = Path::new("/no/such/dir/x.qlog");
+        assert_eq!(file_key(p), PathBuf::from("/no/such/dir/x.qlog"));
     }
 }
