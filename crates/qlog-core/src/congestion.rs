@@ -420,7 +420,11 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
                         },
                         "path_ack" => match f.path_id {
                             Some(p) => (PacketNumberSpace::ApplicationData, Some(p.0)),
-                            None => continue,
+                            None => {
+                                // path_id is required (multipath-00 §8.1).
+                                w.add(WarningKind::MalformedEventData, offset_of(row));
+                                continue;
+                            }
                         },
                         _ => continue,
                     };
@@ -701,6 +705,18 @@ mod tests {
         let d = derive0(&f);
         assert_eq!(xs(&d.acked), vec![3.0, 4.0]);
         assert_eq!(ys(&d.acked), vec![10.0, 30.0]);
+    }
+
+    #[test]
+    fn path_ack_without_path_id_warns_and_acks_nothing() {
+        // multipath-00 §8.1: path_id is required in PathAckFields.
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT"}, "frames": [{"frame_type": "path_ack", "acked_ranges": [[0, 0]]}]}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 1);
+        assert!(d.acked.pts.is_empty());
     }
 
     #[test]
