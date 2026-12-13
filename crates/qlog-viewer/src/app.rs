@@ -950,29 +950,32 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, vec![path]);
         let start = std::time::Instant::now();
-        // Start the job, then wait for its own wake-up without polling it.
-        loop {
-            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
-            app.poll_loaders(&ctx);
-            if matches!(app.files[0].state, FileState::Loaded(_)) && app.selection.is_none() {
-                app.focus(0);
-                assert!(matches!(app.congestion(&ctx), Some(Derived::Running(_))));
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        while !ctx.has_requested_repaint() {
-            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let timed_out = || assert!(start.elapsed() < Duration::from_secs(10), "timed out");
         // Frames consume the requests made so far (the first ones ask for
         // more themselves, to settle layout).
-        for _ in 0..5 {
-            ctx.run_ui(Default::default(), |_| {})
-                .textures_delta
-                .clear();
+        let settle = || {
+            for _ in 0..5 {
+                ctx.run_ui(Default::default(), |_| {})
+                    .textures_delta
+                    .clear();
+            }
+            assert!(!ctx.has_requested_repaint());
+        };
+        while !matches!(app.files[0].state, FileState::Loaded(_)) {
+            timed_out();
+            app.poll_loaders(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!ctx.has_requested_repaint());
+        settle();
+        app.focus(0);
+        assert!(matches!(app.congestion(&ctx), Some(Derived::Running(_))));
+        // Only the job's own wake-up can raise a request now. It comes after
+        // the result is sent, so the result is ready when it appears.
+        while !ctx.has_requested_repaint() {
+            timed_out();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        settle();
         assert!(matches!(app.congestion(&ctx), Some(Derived::Ready(_))));
         assert!(ctx.has_requested_repaint());
     }
