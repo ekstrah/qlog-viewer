@@ -1,0 +1,31 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [
+{
+"vantage_point": {"type": "client"},
+"event_schemas": ["urn:ietf:params:qlog:events:quic", "urn:ietf:params:qlog:events:quic#multipath"],
+"events":
+   [
+     { "time": 10.0, "name": "quic:packet_sent", "path_id": 0,
+       "data": { "header": {
+         "packet_type": "1RTT", "packet_number": 42 } } },
+     { "time": 11.0, "name": "quic:packet_sent", "path_id": 1,
+       "data": { "header": {
+         "packet_type": "1RTT", "packet_number": 42 } } },
+     { "time": 90.0, "name": "quic:packet_lost", "path_id": 0,
+       "data": { "header": {
+         "packet_type": "1RTT", "packet_number": 42 } } }
+   ]
+},
+{
+"vantage_point": {"type": "server"},
+"event_schemas": ["urn:ietf:params:qlog:events:quic", "urn:ietf:params:qlog:events:quic#multipath"],
+"events": [
+   { "time": 25.0, "name": "quic:packet_received", "path_id": 1,
+     "data": { "header": {
+       "packet_type": "1RTT", "packet_number": 42 } } }
+]
+}
+]
+}

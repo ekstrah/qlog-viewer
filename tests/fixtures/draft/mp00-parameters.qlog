@@ -1,0 +1,14 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [{
+"event_schemas": ["urn:ietf:params:qlog:events:quic", "urn:ietf:params:qlog:events:quic#multipath"],
+"events":
+   [
+     { "time": 0.0, "name": "quic:parameters_set",
+       "data": { "initiator": "local", "initial_max_path_id": 3 } },
+     { "time": 31.2, "name": "quic:parameters_set",
+       "data": { "initiator": "remote", "initial_max_path_id": 1 } }
+   ]
+}]
+}

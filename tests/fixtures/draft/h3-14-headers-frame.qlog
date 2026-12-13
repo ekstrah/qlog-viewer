@@ -1,0 +1,27 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [{
+"event_schemas": ["urn:ietf:params:qlog:events:http3"],
+"events": [{"time": 0, "name": "http3:frame_parsed", "data": {"stream_id": 0, "frame": {"frame_type": "headers",
+   "headers": [
+     {
+       "name": ":path",
+       "value": "/index.html"
+     },
+     {
+       "name": ":method",
+       "value": "GET"
+     },
+     {
+       "name": ":authority",
+       "value": "example.org"
+     },
+     {
+       "name": ":scheme",
+       "value": "https"
+     }
+   ]
+}}}]
+}]
+}

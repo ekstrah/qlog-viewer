@@ -1,0 +1,24 @@
+{
+    "file_schema": "urn:ietf:params:qlog:file:sequential",
+    "serialization_format": "application/qlog+json-seq",
+    "title": "Name of JSON Text Sequence qlog file (short)",
+    "description": "Description for this trace file (long)",
+    "trace": {
+      "common_fields": {
+        "group_id":"127ecc830d98f9d54a42c4f0842aa87e181a",
+        "time_format": "relative_to_epoch",
+        "reference_time": {
+            "clock_type": "system",
+            "epoch": "1970-01-01T00:00:00.000Z"
+        }
+      },
+      "vantage_point": {
+        "name":"backend-67",
+        "type":"server"
+      },
+      "event_schemas": ["urn:ietf:params:qlog:events:quic",
+                        "urn:ietf:params:qlog:events:http3"]
+    }
+}
+{"time": 2, "name": "quic:parameters_set", "data": {} }
+{"time": 7, "name": "quic:packet_sent", "data": {} }

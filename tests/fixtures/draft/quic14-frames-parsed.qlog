@@ -1,0 +1,21 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [{
+"event_schemas": ["urn:ietf:params:qlog:events:quic"],
+"events": [{"time": 0, "name": "quic:frames_parsed", "data": {
+  "frames":[
+    {"frame_type":"stream","stream_id":0,"offset":0,"raw":{"length":5}},
+    {"frame_type":"stream","stream_id":0,"offset":5,"raw":{"length":5}},
+    {"frame_type":"stream","stream_id":1,"offset":0,"raw":{"length":9}},
+    {"frame_type":"stream","stream_id":1,"offset":9,"raw":{"length":9}}
+  ],
+  "packet_numbers":[
+    1,
+    1,
+    2,
+    2
+  ]
+}}]
+}]
+}

@@ -1,0 +1,18 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [{
+"event_schemas": ["urn:ietf:params:qlog:events:quic", "urn:ietf:params:qlog:events:quic#multipath"],
+"events":
+   [
+     { "time": 12.0, "name": "quic:path_created",
+       "path_id": 1, "data": {} },
+     { "time": 18.0, "name": "quic:path_status_updated",
+       "path_id": 1, "data": { "initiator": "remote", "new": "backup",
+                               "sequence_number": 0 } },
+     { "time": 97.0, "name": "quic:path_abandoned",
+       "path_id": 1, "data": { "initiator": "local",
+                               "error_code": 62 } }
+   ]
+}]
+}

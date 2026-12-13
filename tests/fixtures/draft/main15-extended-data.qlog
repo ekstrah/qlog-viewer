@@ -1,0 +1,33 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [{
+"event_schemas": ["urn:ietf:params:qlog:events:quic"],
+"events": [
+   {
+     "time": 123456,
+     "name": "quic:packet_sent",
+     "data": {
+         "header": {
+             "packet_type": "1RTT",
+             "packet_number": 123
+         },
+         "frames": [
+             {
+                 "frame_type": "stream",
+                 "stream_id": 0,
+                 "offset": 456
+             },
+             {
+                 "frame_type": "padding"
+             }
+         ],
+         "raw": {
+             "length": 1280
+         },
+         "additional_field": true
+     }
+   }
+]
+}]
+}

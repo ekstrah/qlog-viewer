@@ -1,0 +1,32 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [
+  {
+   "vantage_point": {
+       "name": "aioquic client",
+       "type": "client"
+   },
+   "event_schemas": [
+     "urn:ietf:params:qlog:events:loglevel",
+     "urn:ietf:params:qlog:events:simulation",
+     "urn:ietf:params:qlog:events:rick",
+     "urn:ietf:params:qlog:events:rick#astley",
+     "urn:ietf:params:qlog:events:rick#moranis",
+     "https://example.com/032024/pickle.html",
+     "https://example.com/032024/pickle.html#lilly",
+     "https://example.com/032025/cucumber.html"
+   ],
+   "events": []
+  },
+  {
+   "vantage_point": {
+       "name": "wireshark trace",
+       "type": "network",
+       "flow": "client"
+   },
+   "event_schemas": ["urn:ietf:params:qlog:events:quic"],
+   "events": []
+  }
+]
+}

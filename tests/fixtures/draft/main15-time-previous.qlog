@@ -1,0 +1,36 @@
+{
+"file_schema": "urn:ietf:params:qlog:file:contained",
+"serialization_format": "application/qlog+json",
+"traces": [{
+"event_schemas": ["urn:ietf:params:qlog:events:quic"],
+   "common_fields": {
+       "time_format": "relative_to_previous_event",
+       "reference_time": {
+             "clock_type": "system",
+             "epoch": "1970-01-01T00:00:00.000Z"
+       }
+   },
+   "events": [
+     {
+       "time": 1553986553572,
+       "name": "quic:packet_received",
+       "data": {}
+     },
+     {
+       "time": 5,
+       "name": "quic:packet_received",
+       "data": {}
+     },
+     {
+       "time": 10,
+       "name": "quic:packet_received",
+       "data": {}
+     },
+     {
+       "time": 10,
+       "name": "quic:packet_received",
+       "data": {}
+     }
+   ]
+}]
+}
