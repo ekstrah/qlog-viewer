@@ -352,10 +352,11 @@ impl App {
                                 group: Some(g),
                             };
                             let label = format!("{name} ({})", counts[g as usize]);
-                            if ui
-                                .selectable_label(self.selection == Some(sel), label)
-                                .clicked()
-                            {
+                            // One line per row, as show_rows assumes; the hover
+                            // text shows a long group_id in full.
+                            let row = egui::Button::selectable(self.selection == Some(sel), label)
+                                .truncate();
+                            if ui.add(row).on_hover_text(name).clicked() {
                                 clicked = Some(sel);
                             }
                         }
@@ -660,6 +661,7 @@ mod tests {
                 group: Some(0)
             })
         );
+        drop(app); // release the file mapping before deleting the file
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -698,6 +700,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(file.traces.len(), 1);
+        drop(app); // release the file mapping before deleting the file
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

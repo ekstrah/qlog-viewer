@@ -741,6 +741,27 @@ mod tests {
     }
 
     #[test]
+    fn time_name_and_time_format_overrides_are_warned() {
+        // main-schema-15 §7.5, for the fields the test above does not cover.
+        let common = CommonDefaults {
+            time: Some(5.0),
+            name: Some("n".into()),
+            time_format: Some(TimeFormat::RelativeToEpoch),
+            ..Default::default()
+        };
+        let mut same = head(Some(5.0), Some("n"));
+        same.time_format = Some(TimeFormat::RelativeToEpoch);
+        let name = head(None, Some("m"));
+        let time = head(Some(6.0), None);
+        let mut format = head(None, None);
+        format.time_format = Some(TimeFormat::RelativeToPreviousEvent);
+        let (built, w) = build(&[same, name, time, format], &common);
+        assert_eq!(w.count(WarningKind::CommonFieldOverride), 3);
+        assert_eq!(w.total(), 3);
+        assert_eq!(built.index.time_ms, vec![5.0, 5.0, 6.0, 11.0]);
+    }
+
+    #[test]
     fn negative_zero_is_not_out_of_order() {
         // main-schema-15 §7.1: equal times keep the logged order.
         let (b, w) = build(
