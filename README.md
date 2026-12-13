@@ -27,6 +27,24 @@ the rule. It does not guess what the writer meant.
 The format comes from the file's content, not its extension. Files from qlog 0.3
 and 0.4 (`qlog_version`) are not supported.
 
+## Download
+
+Prebuilt binaries are on the [Releases](https://github.com/ekstrah/qlog-viewer/releases) page:
+
+| Platform | Archive |
+|---|---|
+| Linux x86_64 | `qlog-viewer-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Windows x86_64 | `qlog-viewer-<version>-x86_64-pc-windows-msvc.zip` |
+| macOS Apple Silicon | `qlog-viewer-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `qlog-viewer-<version>-x86_64-apple-darwin.tar.gz` |
+
+Each archive has a `.sha256` file next to it. The binaries are not signed. On
+macOS, clear the download quarantine once before the first start:
+
+```
+xattr -dr com.apple.quarantine qlog-viewer
+```
+
 ## Running
 
 ```
