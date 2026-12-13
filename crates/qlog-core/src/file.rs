@@ -114,6 +114,8 @@ pub(crate) struct Parsed {
     pub truncated: bool,
 }
 
+/// An opened, indexed file: QlogFile (main-schema-15 §4) or QlogFileSeq (§5);
+/// spec §5.
 pub struct LoadedFile {
     pub format: Format,
     pub title: Option<String>,

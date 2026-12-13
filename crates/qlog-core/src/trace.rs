@@ -57,6 +57,8 @@ pub struct TraceMeta {
     pub common_fields: Option<Value>,
 }
 
+/// One indexed trace: main-schema-15 §4.2 (Trace), and §5.1 (TraceSeq) for
+/// JSON-SEQ files.
 #[derive(Debug, Clone, Default)]
 pub struct Trace {
     pub meta: TraceMeta,
@@ -79,6 +81,7 @@ pub struct TraceError {
     pub vantage_point: Option<VantagePoint>,
 }
 
+/// One entry of `traces`: a Trace or a TraceError (main-schema-15 §4.1).
 #[derive(Debug, Clone)]
 #[expect(
     clippy::large_enum_variant,

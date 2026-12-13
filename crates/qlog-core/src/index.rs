@@ -17,6 +17,7 @@ pub const OTHER_NAMES: &str = "(other names)";
 pub const DEFAULT_GROUP: u32 = 0;
 
 /// Columnar, sorted by resolved time (stable). About 30 bytes per event.
+/// Events per main-schema-15 §7; layout per spec §5.5.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct EventIndex {
     /// Resolved time in ms (spec §5.6).
