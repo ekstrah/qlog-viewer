@@ -336,7 +336,9 @@ impl TraceBuilder {
             };
             let path = ev.path_id.or(common.path_id);
 
-            time_ms.push(resolved);
+            // -0.0 + 0.0 is 0.0, so total_cmp does not order -0.0 before 0.0.
+            // -0.0 + 0.0 is 0.0, so total_cmp does not order -0.0 before 0.0.
+            time_ms.push(resolved + 0.0);
             name_col.push(*name_id as u16);
             group_col.push(group);
             path_col.push(path.unwrap_or(0));
@@ -736,5 +738,22 @@ mod tests {
         assert_eq!(built.index.group, vec![1, 1, 2, 2]);
         assert_eq!(built.index.path_id(0), Some(1));
         assert_eq!(built.index.path_id(3), Some(2));
+    }
+
+    #[test]
+    fn negative_zero_is_not_out_of_order() {
+        // main-schema-15 §7.1: equal times keep the logged order.
+        let (b, w) = build(
+            &[head(Some(0.0), Some("a")), head(Some(-0.0), Some("b"))],
+            &Default::default(),
+        );
+        assert_eq!(w.count(WarningKind::NotTimeOrdered), 0);
+        assert_eq!(b.index.offset, vec![0, 100]);
+        assert!(
+            b.index
+                .time_ms
+                .iter()
+                .all(|t| *t == 0.0 && t.is_sign_positive())
+        );
     }
 }
