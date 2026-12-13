@@ -23,6 +23,8 @@ struct FileSlot {
     state: FileState,
     /// Event count per group, per trace entry (empty for a TraceError).
     group_counts: Vec<Vec<u64>>,
+    /// The groups that have events, per trace entry (see [`used_groups`]).
+    used_groups: Vec<Vec<u32>>,
 }
 
 /// The selected trace and group (spec §3.4); `group` is `None` for all groups
@@ -58,6 +60,9 @@ pub struct App {
     shown_row: Option<u32>,
     show_about: bool,
 }
+
+/// Height of the scrolling group list under a trace row.
+const GROUP_LIST_HEIGHT: f32 = 240.0;
 
 /// How much raw text a warning's offset link shows.
 const RAW_SNIPPET: usize = 4096;
@@ -99,6 +104,7 @@ impl App {
                 slot.path = path;
                 slot.key = key;
                 slot.group_counts.clear();
+                slot.used_groups.clear();
             }
             Some(i) => self.focus(i),
             None => self.files.push(FileSlot {
@@ -106,6 +112,7 @@ impl App {
                 path,
                 key,
                 group_counts: Vec::new(),
+                used_groups: Vec::new(),
             }),
         }
     }
@@ -150,6 +157,7 @@ impl App {
                             TraceEntry::Error(_) => Vec::new(),
                         })
                         .collect();
+                    slot.used_groups = slot.group_counts.iter().map(|c| used_groups(c)).collect();
                     slot.state = FileState::Loaded(file);
                 }
                 Some(Err(e)) => slot.state = FileState::Failed(e),
@@ -246,7 +254,8 @@ impl App {
                                 }
                                 TraceEntry::Trace(t) => {
                                     let counts = &slot.group_counts[ti];
-                                    if let Some(sel) = self.trace_ui(ui, fi, ti, t, counts) {
+                                    let used = &slot.used_groups[ti];
+                                    if let Some(sel) = self.trace_ui(ui, fi, ti, t, counts, used) {
                                         clicked = Some(sel);
                                     }
                                 }
@@ -275,11 +284,9 @@ impl App {
         trace: usize,
         t: &Trace,
         counts: &[u64],
+        used: &[u32],
     ) -> Option<Selection> {
         let mut clicked = None;
-        let groups: Vec<u32> = (0..counts.len() as u32)
-            .filter(|&g| counts[g as usize] > 0)
-            .collect();
         let title = t
             .meta
             .title
@@ -313,7 +320,7 @@ impl App {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("{n} warnings"));
             }
         });
-        if groups.len() > 1 {
+        if used.len() > 1 {
             ui.indent((file, trace), |ui| {
                 let all = Selection {
                     file,
@@ -327,21 +334,32 @@ impl App {
                 {
                     clicked = Some(all);
                 }
-                for g in groups {
-                    let name = event_list::group_name(t, g);
-                    let sel = Selection {
-                        file,
-                        trace,
-                        group: Some(g),
-                    };
-                    let label = format!("{name} ({})", counts[g as usize]);
-                    if ui
-                        .selectable_label(self.selection == Some(sel), label)
-                        .clicked()
-                    {
-                        clicked = Some(sel);
-                    }
-                }
+                // A trace can have thousands of groups (main-schema-15 §7.3):
+                // only the rows in view are formatted and drawn.
+                let row_height = ui.spacing().interact_size.y.max(
+                    ui.text_style_height(&egui::TextStyle::Button)
+                        + 2.0 * ui.spacing().button_padding.y,
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt(("groups", file, trace))
+                    .max_height(GROUP_LIST_HEIGHT)
+                    .show_rows(ui, row_height, used.len(), |ui, range| {
+                        for &g in &used[range] {
+                            let name = event_list::group_name(t, g);
+                            let sel = Selection {
+                                file,
+                                trace,
+                                group: Some(g),
+                            };
+                            let label = format!("{name} ({})", counts[g as usize]);
+                            if ui
+                                .selectable_label(self.selection == Some(sel), label)
+                                .clicked()
+                            {
+                                clicked = Some(sel);
+                            }
+                        }
+                    });
             });
         }
         clicked
@@ -471,6 +489,13 @@ fn file_key(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The group ids that have events (`counts[g] > 0`), ascending (spec §3.4).
+fn used_groups(counts: &[u64]) -> Vec<u32> {
+    (0..counts.len() as u32)
+        .filter(|&g| counts[g as usize] > 0)
+        .collect()
+}
+
 /// What clicking a trace row selects: all groups when it has more than one
 /// group with events, otherwise its only group (spec §3.4).
 fn trace_default_group(counts: &[u64]) -> Option<u32> {
@@ -589,6 +614,13 @@ mod tests {
         assert_eq!(trace_default_group(&[3]), Some(0));
         assert_eq!(trace_default_group(&[0, 0]), Some(0));
         assert_eq!(trace_default_group(&[]), Some(0));
+    }
+
+    #[test]
+    fn used_groups_lists_groups_with_events() {
+        assert_eq!(used_groups(&[0, 4, 1]), vec![1, 2]);
+        assert_eq!(used_groups(&[3]), vec![0]);
+        assert_eq!(used_groups(&[]), Vec::<u32>::new());
     }
 
     #[test]
