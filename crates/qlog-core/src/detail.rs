@@ -102,7 +102,7 @@ fn generic_summary(data: &Value) -> String {
     let mut out = Vec::new();
     for (k, v) in obj.iter().take(MAX_ENTRIES) {
         let shown = match v {
-            Value::String(s) => s.clone(),
+            Value::String(s) => shorten(s),
             Value::Array(a) => format!("[{}]", a.len()),
             Value::Object(_) => "{…}".to_owned(),
             other => other.to_string(),
@@ -113,6 +113,17 @@ fn generic_summary(data: &Value) -> String {
         out.push("…".to_owned());
     }
     out.join(", ")
+}
+
+/// At most `MAX_VALUE_CHARS` characters of `s`, followed by `…` if it was cut.
+fn shorten(s: &str) -> String {
+    const MAX_VALUE_CHARS: usize = 64;
+    if s.chars().nth(MAX_VALUE_CHARS).is_none() {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(MAX_VALUE_CHARS).collect();
+    out.push('…');
+    out
 }
 
 #[cfg(test)]
@@ -163,6 +174,23 @@ mod tests {
     fn generic_summary_keeps_logged_key_order() {
         let e = br#"{"time": 1, "name": "x:y", "data": {"z": 1, "a": "s", "l": [1, 2], "o": {}, "more": true}}"#;
         assert_eq!(summary("x:y", e), "z=1, a=s, l=[2], o={…}, …");
+    }
+
+    #[test]
+    fn long_string_values_are_shortened() {
+        let long = "ab".repeat(100);
+        let e = format!(r#"{{"data": {{"blob": "{long}", "short": "ok"}}}}"#);
+        assert_eq!(
+            summary("quic:other", e.as_bytes()),
+            format!("blob={}…, short=ok", &long[..64])
+        );
+        // Characters are counted, not bytes: 64 is kept whole, 65 is cut.
+        let edge = "é".repeat(64);
+        let e = format!(r#"{{"data": {{"v": "{edge}"}}}}"#);
+        assert_eq!(summary("quic:other", e.as_bytes()), format!("v={edge}"));
+        let over = "é".repeat(65);
+        let e = format!(r#"{{"data": {{"v": "{over}"}}}}"#);
+        assert_eq!(summary("quic:other", e.as_bytes()), format!("v={edge}…"));
     }
 
     #[test]
