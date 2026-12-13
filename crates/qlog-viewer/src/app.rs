@@ -5,15 +5,16 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use qlog_core::congestion::{self, CongestionData};
 use qlog_core::trace::VantagePointType;
 use qlog_core::{LoadedFile, Trace, TraceEntry, Warnings};
 
-use crate::congestion_view;
 use crate::event_list::{self, EventList};
 use crate::loader::{Job, Loading};
+use crate::{congestion_view, export};
 
 enum FileState {
     Loading(Loading),
@@ -27,6 +28,26 @@ enum Derived<T> {
     Running(Job<T>),
     Ready(Arc<T>),
     Failed(String),
+}
+
+/// An export the user asked for, done at the end of a frame that shows the
+/// view (spec §8).
+enum Export {
+    /// `wait`: first let one frame pass, so the dialog is gone from the screen.
+    Png {
+        path: PathBuf,
+        wait: bool,
+    },
+    Svg(PathBuf),
+}
+
+/// A screenshot on its way for a PNG export.
+struct Shot {
+    rx: Receiver<Arc<egui::ColorImage>>,
+    path: PathBuf,
+    /// The view's rect and the scale when the screenshot was asked for.
+    rect: egui::Rect,
+    pixels_per_point: f32,
 }
 
 /// The views in the middle panel (spec §6.1). Later milestones add more.
@@ -82,6 +103,12 @@ pub struct App {
     shown_row: Option<u32>,
     show_about: bool,
     tab: Tab,
+    /// Where the congestion view was drawn this frame, if it was.
+    view_rect: Option<egui::Rect>,
+    export: Option<Export>,
+    shot: Option<Shot>,
+    /// The last export's outcome, shown beside the tabs.
+    status: Option<String>,
 }
 
 /// Height of the scrolling group list under a trace row.
@@ -100,6 +127,10 @@ impl App {
             shown_row: None,
             show_about: false,
             tab: Tab::Events,
+            view_rect: None,
+            export: None,
+            shot: None,
+            status: None,
         };
         for p in paths {
             app.open(ctx, p);
@@ -278,7 +309,8 @@ impl App {
             ui.label("This group has no packet_sent, recovery_metrics_updated or congestion_state_updated events.");
             return;
         }
-        let (_, clicked) = congestion_view::show(ui, &data);
+        let (rect, clicked) = congestion_view::show(ui, &data);
+        self.view_rect = Some(rect);
         if let Some(row) = clicked
             && let Some(list) = &mut self.list
         {
@@ -300,6 +332,8 @@ impl App {
             if ui.button("About").clicked() {
                 self.show_about = true;
             }
+            // egui's light theme suits figures for paper (spec §8).
+            egui::widgets::global_theme_preference_buttons(ui);
         });
     }
 
@@ -571,6 +605,102 @@ impl App {
         }
     }
 
+    /// The tabs, the export buttons and the selected view.
+    fn central_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(sel) = self.selection else {
+            ui.label("Select a trace on the left.");
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, Tab::Events, "Events");
+            ui.selectable_value(&mut self.tab, Tab::Congestion, "Congestion");
+            if self.tab == Tab::Congestion {
+                ui.separator();
+                if ui.button("Export PNG…").clicked()
+                    && let Some(path) = save_dialog("PNG image", "png")
+                {
+                    self.export = Some(Export::Png { path, wait: true });
+                }
+                if ui.button("Export SVG…").clicked()
+                    && let Some(path) = save_dialog("SVG image", "svg")
+                {
+                    self.export = Some(Export::Svg(path));
+                }
+            }
+            if let Some(status) = &self.status {
+                ui.label(status.as_str());
+            }
+        });
+        ui.separator();
+        if self.tab == Tab::Congestion {
+            self.congestion_ui(ui);
+            return;
+        }
+        let FileState::Loaded(file) = &self.files[sel.file].state else {
+            return;
+        };
+        let TraceEntry::Trace(t) = &file.traces[sel.trace] else {
+            return;
+        };
+        if let Some(list) = &mut self.list {
+            list.ui(ui, file, t);
+        }
+    }
+
+    /// Runs at the end of each frame (spec §8). SVG reads the view's layer
+    /// back now, after the view has painted and before egui clears it. PNG
+    /// lets one frame pass, then asks for a screenshot, and crops it when it
+    /// arrives. An export waits while the view is not on screen.
+    fn finish_export(&mut self, ctx: &egui::Context) {
+        if let Some(shot) = &self.shot
+            && let Ok(image) = shot.rx.try_recv()
+        {
+            self.status = Some(
+                match export::write_png(&shot.path, &image, shot.rect, shot.pixels_per_point) {
+                    Ok(()) => format!("Saved {}", shot.path.display()),
+                    Err(e) => format!("PNG export failed: {e}"),
+                },
+            );
+            self.shot = None;
+        }
+        let Some(rect) = self.view_rect else {
+            return;
+        };
+        match self.export.take() {
+            None => {}
+            Some(Export::Svg(path)) => {
+                let shapes = ctx.graphics(|g| {
+                    g.get(congestion_view::layer())
+                        .map(|l| l.all_entries().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                });
+                self.status = Some(match std::fs::write(&path, export::svg(&shapes, rect)) {
+                    Ok(()) => format!("Saved {}", path.display()),
+                    Err(e) => format!("SVG export failed: {e}"),
+                });
+            }
+            Some(Export::Png { path, wait: true }) => {
+                self.export = Some(Export::Png { path, wait: false });
+                ctx.request_repaint();
+            }
+            Some(Export::Png { path, wait: false }) => {
+                let (tx, rx) = channel();
+                let repaint = ctx.clone();
+                ctx.request_screenshot(move |image| {
+                    // The receiver is gone only if the app closed meanwhile.
+                    let _ = tx.send(image);
+                    repaint.request_repaint();
+                });
+                self.shot = Some(Shot {
+                    rx,
+                    path,
+                    rect,
+                    pixels_per_point: ctx.pixels_per_point(),
+                });
+            }
+        }
+    }
+
     fn about_ui(&mut self, ctx: &egui::Context) {
         egui::Window::new("About qlog-viewer")
             .open(&mut self.show_about)
@@ -587,6 +717,15 @@ impl App {
                 ui.label("Older qlog versions (0.3/0.4) are not supported.");
             });
     }
+}
+
+/// A save dialog for one file type (spec §8).
+fn save_dialog(kind: &str, ext: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(format!("Export {kind}"))
+        .add_filter(kind, &[ext])
+        .set_file_name(format!("congestion.{ext}"))
+        .save_file()
 }
 
 /// The path that identifies a file, so the same file opened by two paths is
@@ -680,31 +819,10 @@ impl eframe::App for App {
             .resizable(true)
             .default_size(380.0)
             .show(ui, |ui| self.detail_ui(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            let Some(sel) = self.selection else {
-                ui.label("Select a trace on the left.");
-                return;
-            };
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Events, "Events");
-                ui.selectable_value(&mut self.tab, Tab::Congestion, "Congestion");
-            });
-            ui.separator();
-            if self.tab == Tab::Congestion {
-                self.congestion_ui(ui);
-                return;
-            }
-            let FileState::Loaded(file) = &self.files[sel.file].state else {
-                return;
-            };
-            let TraceEntry::Trace(t) = &file.traces[sel.trace] else {
-                return;
-            };
-            if let Some(list) = &mut self.list {
-                list.ui(ui, file, t);
-            }
-        });
+        self.view_rect = None;
+        egui::CentralPanel::default().show(ui, |ui| self.central_ui(ui));
         self.about_ui(&ctx);
+        self.finish_export(&ctx);
     }
 }
 
@@ -850,6 +968,46 @@ mod tests {
             group: None,
         });
         assert!(app.congestion(&ctx).is_none());
+    }
+
+    #[test]
+    fn svg_export_writes_the_view_at_the_end_of_a_frame() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        let out =
+            std::env::temp_dir().join(format!("qlog-viewer-{}-svg_export.svg", std::process::id()));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, vec![fixture]);
+        let start = std::time::Instant::now();
+        while !matches!(app.congestion(&ctx), Some(Derived::Ready(_))) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            app.poll_loaders(&ctx);
+            if matches!(app.files[0].state, FileState::Loaded(_)) && app.selection.is_none() {
+                app.focus(0);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.tab = Tab::Congestion;
+        app.export = Some(Export::Svg(out.clone()));
+        let frame = |app: &mut App| {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                app.view_rect = None;
+                egui::CentralPanel::default().show(ui, |ui| app.central_ui(ui));
+                app.finish_export(ui.ctx());
+            });
+            full.textures_delta.clear();
+        };
+        frame(&mut app);
+        frame(&mut app);
+        assert!(app.export.is_none());
+        let svg = std::fs::read_to_string(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        assert!(svg.starts_with("<svg") && svg.contains(">time (ms)</tspan>"));
+        assert!(
+            app.status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Saved "))
+        );
     }
 
     #[test]

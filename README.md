@@ -53,6 +53,16 @@ cargo run --release -p qlog-viewer -- [FILE ...]
 
 You can also open files with the Open… button or by dropping them on the window.
 
+## Views
+
+- **Events**: every event of the selected trace or group, with name, time-range
+  and `path_id` filters. Clicking an event shows its JSON.
+- **Congestion**: one group (one connection) seen from the logging endpoint:
+  bytes sent, acked and lost; congestion window, bytes in flight and ssthresh;
+  RTT. The three plots share their time axis. Click a marker to see its event.
+  **Export PNG…** and **Export SVG…** save the view as it is on screen; the
+  light theme (top bar) suits figures for paper.
+
 ## Building on Linux
 
 Install the headers that winit and wgpu need:
