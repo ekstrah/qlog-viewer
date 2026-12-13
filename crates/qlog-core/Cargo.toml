@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+jiff = "1.1.1"
 serde = { version = "1.0.230", features = ["derive"] }
-
-[dev-dependencies]
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
