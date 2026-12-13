@@ -33,7 +33,7 @@ and 0.4 (`qlog_version`) are not supported.
 cargo run --release -p qlog-viewer -- [FILE ...]
 ```
 
-You can also open files with File → Open… or by dropping them on the window.
+You can also open files with the Open… button or by dropping them on the window.
 
 ## Building on Linux
 
