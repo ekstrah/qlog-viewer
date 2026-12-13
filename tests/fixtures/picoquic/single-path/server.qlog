@@ -1,0 +1,822 @@
+{
+"file_schema":"urn:ietf:params:qlog:file:contained","serialization_format":"application/qlog+json","title":"picoquic-server qlog","description":"picoquic-server qlog id=090d39ee0cd4819e","traces":[
+{"title":"picoquic-server qlog","description":"picoquic-server qlog id=090d39ee0cd4819e","common_fields":{"odcid":"090d39ee0cd4819e","time_format":"relative_to_epoch","reference_time":{"clock_type":"system","epoch":"1970-01-27T14:36:06.893557Z"}},"vantage_point":{"name":"backend-67","type":"server"},"event_schemas":["urn:ietf:params:qlog:events:quic-14","urn:ietf:params:qlog:events:loglevel" ],"events":[
+{"time":0.000,"name":"quic:tuple_assigned","data":{ "tuple_id": "b1e2eb9b", "tuple_remote": {"address_v6": {"ip": "0:0:0:0:0:0:0:1", "port": 57436}}, "tuple_local": {"address_v6": {"ip": "0:0:0:0:0:0:0:1", "port": 4443}}}},
+{"time":0.000,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}], "ecn" : ["ECT(0)"]}},
+{"time":0.000,"name":"quic:packet_received","data":{ "header": { "packet_type": "initial", "packet_number": 96024, "version": "00000001", "scid": "9ae9e57f62eb6902", "dcid": "090d39ee0cd4819e" }, "raw": {"length": 1232, "payload_length": 1186}, "frames": [{ 
+    "frame_type": "ping"}, { 
+    "frame_type": "crypto", "offset": 0, "raw": {"length": 1181}}]}},
+{"time":1.328,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":1.328,"name":"quic:packet_received","data":{ "header": { "packet_type": "initial", "packet_number": 96025, "scid": "9ae9e57f62eb6902", "dcid": "090d39ee0cd4819e" }, "raw": {"length": 423, "payload_length": 377}, "frames": [{ 
+    "frame_type": "crypto", "offset": 1181, "raw": {"length": 372}}]}},
+{"time":1.367,"name":"loglevel:info","data":{ "message": "sni: localhost"}},
+{"time":1.367,"name":"quic:alpn_information","data":{
+    "client_alpns": [
+        {"string_value": "h3"}, 
+        {"string_value": "hq-interop"}, 
+        {"string_value": "h3-34"}, 
+        {"string_value": "hq-34"}, 
+        {"string_value": "h3-33"}, 
+        {"string_value": "hq-33"}, 
+        {"string_value": "h3-32"}, 
+        {"string_value": "hq-32"}, 
+        {"string_value": "h3-31"}, 
+        {"string_value": "hq-31"}, 
+        {"string_value": "h3-29"}, 
+        {"string_value": "hq-29"}, 
+        {"string_value": "h3-30"}, 
+        {"string_value": "hq-30"}, 
+        {"string_value": "h3-28"}, 
+        {"string_value": "hq-28"}],
+    "chosen_alpn":{"string_value": "h3"}}},
+{"time":1.375,"name":"quic:parameters_set","data":{
+    "initiator": "remote",
+    "initial_max_stream_data_bidi_local" : 2097152,
+    "initial_max_data" : 1048576,
+    "initial_max_streams_bidi" : 512,
+    "max_idle_timeout" : 30000,
+    "max_udp_payload_size" : 1440,
+    "initial_max_streams_uni" : 512,
+    "initial_max_stream_data_bidi_remote" : 65635,
+    "initial_max_stream_data_uni" : 65535,
+    "active_connection_id_limit" : 8,
+    "max_ack_delay" : 10,
+    "initial_source_connection_id": "9ae9e57f62eb6902",
+    "max_datagram_frame_size" : 1532,
+    "151": "4d39",
+    "min_ack_delay" : 1000,
+    "enable_time_stamp" : 3,
+    "reset_stream_at_old" : true,
+    "reset_stream_at" : true}},
+{"time":1.386,"name":"quic:parameters_set","data":{
+    "initiator": "local",
+    "initial_max_stream_data_bidi_local" : 2097152,
+    "initial_max_data" : 1048576,
+    "initial_max_streams_bidi" : 512,
+    "max_idle_timeout" : 30000,
+    "max_udp_payload_size" : 1440,
+    "initial_max_streams_uni" : 512,
+    "initial_max_stream_data_bidi_remote" : 65635,
+    "initial_max_stream_data_uni" : 65535,
+    "active_connection_id_limit" : 8,
+    "max_ack_delay" : 10,
+    "initial_source_connection_id": "4d8d17f8785d7280",
+    "original_destination_connection_id": "090d39ee0cd4819e",
+    "stateless_reset_token": "8f1184345ec2caa2b023d7f6ebec3c56",
+    "max_datagram_frame_size" : 1536,
+    "min_ack_delay" : 1000,
+    "enable_time_stamp" : 3,
+    "reset_stream_at_old" : true,
+    "reset_stream_at" : true}},
+{"time":1.328,"name":"quic:packet_dropped","data":{
+    "raw": { "length" : 809},
+    "trigger": "padding_packet"}},
+{"time":3.637,"name":"quic:packet_sent","data":{ "header": { "packet_type": "initial", "packet_number": 68584, "scid": "4d8d17f8785d7280", "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216, "payload_length": 1186}, "frames": [{ 
+    "frame_type": "ack", "ack_delay": 2.304, "acked_ranges": [[96024, 96025]], "ect0": 2, "ect1": 0, "ce": 0}, { 
+    "frame_type": "crypto", "offset": 0, "raw": {"length": 1170}}]}},
+{"time":3.637,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":3.637,"name":"quic:packet_sent","data":{ "header": { "packet_type": "initial", "packet_number": 68585, "scid": "4d8d17f8785d7280", "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 54, "payload_length": 24}, "frames": [{ 
+    "frame_type": "ack", "ack_delay": 2.304, "acked_ranges": [[96024, 96025]], "ect0": 2, "ect1": 0, "ce": 0}, { 
+    "frame_type": "crypto", "offset": 1170, "raw": {"length": 8}}]}},
+{"time":3.637,"name":"quic:packet_sent","data":{ "header": { "packet_type": "handshake", "packet_number": 0, "scid": "4d8d17f8785d7280", "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1146, "payload_length": 1117}, "frames": [{ 
+    "frame_type": "crypto", "offset": 0, "raw": {"length": 1113}}]}},
+{"time":3.637,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":3.637,"name":"quic:packet_sent","data":{ "header": { "packet_type": "handshake", "packet_number": 1, "scid": "4d8d17f8785d7280", "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 190, "payload_length": 161}, "frames": [{ 
+    "frame_type": "crypto", "offset": 1113, "raw": {"length": 156}}]}},
+{"time":3.637,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 0, "dcid": "9ae9e57f62eb6902", "key_phase": 0 }, "raw": {"length": 551}, "frames": [{ 
+    "frame_type": "crypto", "offset": 0, "raw": {"length": 127}}, { 
+    "frame_type": "new_token", "token": {"raw": {"data": "4bf3147642fc7751f0e41a040c9fb292f2c7e883776f833fbe46d2ccc5996177afe093e108f80168a9217399463f97102c43"}}}, { 
+    "frame_type": "new_connection_id", "sequence_number": 1, "retire_prior_to": 0, "connection_id": "f0cfb63fe37c3dca", "stateless_reset_token": "66572e0091d1f5cf6a528605d3f08cb3"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 2, "retire_prior_to": 0, "connection_id": "29ec345fea549191", "stateless_reset_token": "6fe66a5baa8a9a9fd0be8eeec74bb2a9"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 3, "retire_prior_to": 0, "connection_id": "c4ad3286fc50b175", "stateless_reset_token": "114b92b3f25dee23325e42fdc4f4a47f"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 4, "retire_prior_to": 0, "connection_id": "143b03607e31b1c2", "stateless_reset_token": "fed1aa5d8181fd7748548efcc6424747"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 5, "retire_prior_to": 0, "connection_id": "9b783746a72a0a4f", "stateless_reset_token": "c379f680ef4144e8225cc9f8bb0668a6"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 6, "retire_prior_to": 0, "connection_id": "c8516f724ef6654d", "stateless_reset_token": "2fb6a4c71c00e443896e85588ce150e5"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 7, "retire_prior_to": 0, "connection_id": "db28c06b5c286ccc", "stateless_reset_token": "233b61645e400802c3841af08cf934b8"}, { 
+    "frame_type": "stream", "stream_id": 3, "offset": 0, "fin": false, "raw": {"length": 40, "data": "0004250100068001"}}, { 
+    "frame_type": "stream", "stream_id": 7, "offset": 0, "fin": false, "raw": {"length": 1, "data": "02"}}, { 
+    "frame_type": "stream", "stream_id": 11, "offset": 0, "fin": false, "raw": {"length": 1, "data": "03"}}, { 
+    "frame_type": "padding"}]}},
+{"time":3.637,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 15360,"bytes_in_flight": 3237}},
+{"time":3.637,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 773}]}},
+{"time":3.637,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 1, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "ping"}, { 
+    "frame_type": "padding"}]}},
+{"time":3.637,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 4677}},
+{"time":3.637,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.278,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 403}]}},
+{"time":4.278,"name":"quic:packet_received","data":{ "header": { "packet_type": "handshake", "packet_number": 0, "scid": "9ae9e57f62eb6902", "dcid": "4d8d17f8785d7280" }, "raw": {"length": 92, "payload_length": 47}, "frames": [{ 
+    "frame_type": "ack", "ack_delay": 0.072, "acked_ranges": [[0, 1]], "ect0": 2, "ect1": 0, "ce": 0}, { 
+    "frame_type": "crypto", "offset": 0, "raw": {"length": 36}}]}},
+{"time":4.278,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 0, "dcid": "4d8d17f8785d7280", "key_phase": 0 }, "raw": {"length": 311}, "frames": [{ 
+    "frame_type": "new_connection_id", "sequence_number": 1, "retire_prior_to": 0, "connection_id": "a5c394426db8e94e", "stateless_reset_token": "5685a2eccf849a9dabc9e0f27931c3eb"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 2, "retire_prior_to": 0, "connection_id": "ff122ac288124d24", "stateless_reset_token": "c6ab6885a58e5f8017d81f02252f7199"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 3, "retire_prior_to": 0, "connection_id": "99d2dd42433f2f93", "stateless_reset_token": "d6714e3ef2ec4ebf35d802f143dba544"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 4, "retire_prior_to": 0, "connection_id": "44d55fcf7ed53fb8", "stateless_reset_token": "002fce2cb9f73a224e19f9151bd76a0f"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 5, "retire_prior_to": 0, "connection_id": "5f98166c679dc67d", "stateless_reset_token": "2cb972ce54104b190f556466eae3164b"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 6, "retire_prior_to": 0, "connection_id": "67877281fcadbd5d", "stateless_reset_token": "67341d0120248405392d76bb3f1f3b2b"}, { 
+    "frame_type": "new_connection_id", "sequence_number": 7, "retire_prior_to": 0, "connection_id": "daafdc18bf2b9dee", "stateless_reset_token": "80116b1c078b70270619d49873cbf901"}, { 
+    "frame_type": "padding"}]}},
+{"time":4.278,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 17966,"pacing_rate": 88792792,"bytes_in_flight": 2007,"smoothed_rtt": 0.641,"min_rtt": 0.641,"latest_rtt": 0.641}},
+{"time":4.322,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 183}]}},
+{"time":4.322,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 1, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 183}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 2, "offset": 0, "fin": false, "raw": {"length": 40, "data": "0004250100068001"}}, { 
+    "frame_type": "stream", "stream_id": 6, "offset": 0, "fin": false, "raw": {"length": 1, "data": "02"}}, { 
+    "frame_type": "stream", "stream_id": 10, "offset": 0, "fin": false, "raw": {"length": 1, "data": "03"}}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 0, "fin": true, "raw": {"length": 39, "data": "01250000d1d75107"}}, { 
+    "frame_type": "padding"}]}},
+{"time":4.334,"name":"loglevel:info","data":{ "message": "H3 control frame: 01000680010000070008013301ac7cf0000194e9cd2901c0000000c671706a01ab60374201"}},
+{"time":4.366,"name":"loglevel:info","data":{ "message": "Stream 0 marked active: wake time forced to now, is_output_stream=1"}},
+{"time":4.373,"name":"quic:spin_bit_updated","data":{ "state": true}},
+{"time":4.373,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 2, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 546}, { 
+    "frame_type": "ack", "ack_delay": 0.048, "acked_ranges": [[0, 1]], "ect0": 2, "ect1": 0, "ce": 0}, { 
+    "frame_type": "ack_frequency", "sequence_number": 0, "packet_tolerance": 7, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "handshake_done"}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 0, "fin": false, "raw": {"length": 25, "data": "0140110000d95f4d"}}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 25, "fin": false, "has_length": false, "raw": {"length": 1155, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.373,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 3239}},
+{"time":4.373,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.373,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 3, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 1180, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.373,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 4471}},
+{"time":4.373,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.373,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 4, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 2382, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.373,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 5703}},
+{"time":4.373,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.373,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 5, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 3584, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.373,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 6935}},
+{"time":4.373,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.373,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 6, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 4786, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.373,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 8167}},
+{"time":4.373,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.373,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 7, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 5988, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.373,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 9399}},
+{"time":4.373,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.511,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 8, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 7190, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.511,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 10631}},
+{"time":4.511,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.531,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 9, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 8392, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.531,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 11863}},
+{"time":4.531,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.633,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 10, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 9594, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.633,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 13095}},
+{"time":4.633,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.745,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 11, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1216}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 10796, "fin": false, "has_length": false, "raw": {"length": 1202, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.745,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 14327}},
+{"time":4.745,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1232}]}},
+{"time":4.779,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":4.779,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 2, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1278}, { 
+    "frame_type": "ack", "ack_delay": 0.008, "acked_ranges": [[0, 10]], "ect0": 11, "ect1": 0, "ce": 0}, { 
+    "frame_type": "ack_frequency", "sequence_number": 0, "packet_tolerance": 7, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":4.779,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 30885,"pacing_rate": 1920000000,"bytes_in_flight": 1232,"smoothed_rtt": 0.579,"min_rtt": 0.146,"latest_rtt": 0.146,"app_limited": 1}},
+{"time":4.801,"name":"quic:spin_bit_updated","data":{ "state": false}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 12, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "ack_frequency", "sequence_number": 1, "packet_tolerance": 10, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 11998, "fin": false, "has_length": false, "raw": {"length": 1403, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 2672}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 13, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 13401, "fin": false, "has_length": false, "raw": {"length": 1410, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 4112}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 14, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 14811, "fin": false, "has_length": false, "raw": {"length": 1410, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 5552}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 15, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 16221, "fin": false, "has_length": false, "raw": {"length": 1410, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 6992}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 16, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 17631, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 8432}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 17, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 19038, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 9872}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 18, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 20445, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 11312}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 19, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 21852, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 12752}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 20, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 23259, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 14192}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.801,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 21, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 24666, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":4.801,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15632}},
+{"time":4.801,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":4.997,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":4.997,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 3, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1298}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[0, 14]], "ect0": 15, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":4.997,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 36373,"bytes_in_flight": 10080,"smoothed_rtt": 0.531,"latest_rtt": 0.196}},
+{"time":5.009,"name":"quic:spin_bit_updated","data":{ "state": true}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 22, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 626}, { 
+    "frame_type": "ack", "ack_delay": 0.008, "acked_ranges": [[1, 3]], "ect0": 4, "ect1": 0, "ce": 0}, { 
+    "frame_type": "ack_frequency", "sequence_number": 2, "packet_tolerance": 12, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 26073, "fin": false, "has_length": false, "raw": {"length": 1388, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 11520}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 23, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 27461, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 12960}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 24, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 28868, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 14400}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 25, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 30275, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15840}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 26, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 31682, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 17280}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 27, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 33089, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 18720}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 28, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 34496, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 20160}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 29, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 35903, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 30, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 37310, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.009,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 31, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 38717, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.009,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":5.009,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.227,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":5.227,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 4, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1319}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[0, 21]], "ect0": 22, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":5.227,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 46341,"bytes_in_flight": 14400,"smoothed_rtt": 0.517,"latest_rtt": 0.426}},
+{"time":5.241,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":5.241,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 5, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1335}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[15, 28]], "ect0": 29, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":5.241,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 56309,"pacing_rate": 2304000000,"bytes_in_flight": 4320,"smoothed_rtt": 0.481,"latest_rtt": 0.232}},
+{"time":5.251,"name":"quic:spin_bit_updated","data":{ "state": false}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 32, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "ack_frequency", "sequence_number": 3, "packet_tolerance": 19, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 40124, "fin": false, "has_length": false, "raw": {"length": 1400, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 5760}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 33, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 41524, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 7200}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 34, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 42931, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 8640}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 35, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 44338, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 10080}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 36, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 45745, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 11520}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 37, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 47152, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 12960}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 38, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 48559, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 14400}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 39, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 49966, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15840}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 40, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 51373, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 17280}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.251,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 41, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 52780, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.251,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 18720}},
+{"time":5.251,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.425,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":5.425,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 6, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1345}, { 
+    "frame_type": "ack", "ack_delay": 0.008, "acked_ranges": [[15, 31]], "ect0": 32, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":5.425,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 60581,"bytes_in_flight": 14400,"smoothed_rtt": 0.471,"latest_rtt": 0.408}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 42, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "ack_frequency", "sequence_number": 4, "packet_tolerance": 21, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 54187, "fin": false, "has_length": false, "raw": {"length": 1400, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15840}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 43, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 55587, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 17280}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 44, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 56994, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 18720}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 45, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 58401, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 20160}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 46, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 59808, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 47, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 61215, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 48, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 62622, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 49, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 64029, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 50, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 65436, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 27360}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.463,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 51, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 66843, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.463,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 28800}},
+{"time":5.463,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.637,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":5.637,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 7, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1373}, { 
+    "frame_type": "ack", "ack_delay": 0.008, "acked_ranges": [[15, 41]], "ect0": 42, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":5.637,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 74821,"bytes_in_flight": 14400,"smoothed_rtt": 0.459,"latest_rtt": 0.378}},
+{"time":5.651,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":5.651,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 8, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1380}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[15, 43]], "ect0": 44, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":5.651,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 77669,"pacing_rate": 3840000000,"bytes_in_flight": 11520,"smoothed_rtt": 0.425,"latest_rtt": 0.188}},
+{"time":5.659,"name":"quic:spin_bit_updated","data":{ "state": true}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 52, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "ack_frequency", "sequence_number": 5, "packet_tolerance": 26, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 68250, "fin": false, "has_length": false, "raw": {"length": 1400, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 12960}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 53, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 69650, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 14400}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 54, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 71057, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15840}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 55, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 72464, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 17280}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 56, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 73871, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 18720}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 57, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 75278, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 20160}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 58, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 76685, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 59, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 78092, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 60, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 79499, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.659,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 61, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 80906, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.659,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":5.659,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.831,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":5.831,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 9, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1398}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[15, 51]], "ect0": 52, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":5.831,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 89061,"bytes_in_flight": 14400,"smoothed_rtt": 0.417,"latest_rtt": 0.368}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 62, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "ack_frequency", "sequence_number": 6, "packet_tolerance": 30, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 82313, "fin": false, "has_length": false, "raw": {"length": 1400, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15840}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 63, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 83713, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 17280}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 64, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 85120, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 18720}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 65, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 86527, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 20160}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 66, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 87934, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 67, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 89341, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 68, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 90748, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 69, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 92155, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 70, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 93562, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 27360}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.840,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 71, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 94969, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":5.840,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 28800}},
+{"time":5.840,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":5.995,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":5.995,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 10, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1413}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[15, 57]], "ect0": 58, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":5.995,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 97605,"bytes_in_flight": 20160,"smoothed_rtt": 0.406,"latest_rtt": 0.336,"app_limited": 0}},
+{"time":6.004,"name":"quic:spin_bit_updated","data":{ "state": false}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 72, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "ack_frequency", "sequence_number": 7, "packet_tolerance": 32, "max_ack_delay": 1.000, "reordering_threshold": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 96376, "fin": false, "has_length": false, "raw": {"length": 1400, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 73, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 97776, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 74, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 99183, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 75, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 100590, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 76, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 101997, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 27360}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 77, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 103404, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 28800}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 78, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 104811, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 30240}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 79, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 106218, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 31680}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 80, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 107625, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 33120}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.004,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 81, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 109032, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.004,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 34560}},
+{"time":6.004,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.146,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":6.146,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 11, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1445}, { 
+    "frame_type": "ack", "ack_delay": 0.008, "acked_ranges": [[15, 73]], "ect0": 74, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":6.146,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 120389,"bytes_in_flight": 11520,"smoothed_rtt": 0.373,"min_rtt": 0.142,"latest_rtt": 0.142}},
+{"time":6.167,"name":"quic:spin_bit_updated","data":{ "state": true}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 82, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 770}, { 
+    "frame_type": "ack", "ack_delay": 0.016, "acked_ranges": [[4, 11]], "ect0": 12, "ect1": 0, "ce": 0}, { 
+    "frame_type": "stream", "stream_id": 0, "offset": 110439, "fin": false, "has_length": false, "raw": {"length": 1395, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 12960}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 83, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 111834, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 14400}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 84, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 113241, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15840}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 85, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 114648, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 17280}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 86, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 116055, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 18720}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 87, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 117462, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 20160}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 88, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 118869, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 89, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 120276, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 90, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 121683, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.167,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 91, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 123090, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.167,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":6.167,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.316,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":6.316,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 12, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1453}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[15, 75]], "ect0": 76, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":6.316,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 123237,"bytes_in_flight": 23040,"smoothed_rtt": 0.365,"latest_rtt": 0.312}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 92, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 124497, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 93, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 125904, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 94, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 127311, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 27360}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 95, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 128718, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 28800}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 96, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 130125, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 30240}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 97, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 131532, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 31680}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 99, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 132939, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 33120}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 100, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 134346, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 34560}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 101, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 135753, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 36000}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.325,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 102, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 137160, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.325,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 37440}},
+{"time":6.325,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 103, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 138567, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 38880}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 104, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 139974, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 40320}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 105, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 141381, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 41760}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 106, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 142788, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 43200}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 107, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 144195, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 44640}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 108, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 145602, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 46080}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 109, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 147009, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 47520}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 110, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 148416, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 48960}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 111, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 149823, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 50400}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.467,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 112, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 151230, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.467,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 51840}},
+{"time":6.467,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 113, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 152637, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 53280}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 114, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 154044, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 54720}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 115, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 155451, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 56160}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 116, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 156858, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 57600}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 117, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 158265, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 59040}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 118, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 159672, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 60480}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 119, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 161079, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 61920}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 120, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 162486, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 63360}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 121, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 163893, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 64800}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.629,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 122, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 165300, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.629,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 66240}},
+{"time":6.629,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.800,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":6.800,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 13, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1512}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[99, 108], [74, 97]], "ect0": 108, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":6.800,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 168805,"bytes_in_flight": 20160,"smoothed_rtt": 0.361,"latest_rtt": 0.333}},
+{"time":6.811,"name":"quic:spin_bit_updated","data":{ "state": false}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 123, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 166707, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 124, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 168114, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 125, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 169521, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 126, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 170928, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 127, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 172335, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 27360}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 128, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 173742, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 28800}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 129, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 175149, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 30240}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 130, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 176556, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 31680}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 131, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 177963, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 33120}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.811,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 132, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 179370, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":6.811,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 34560}},
+{"time":6.811,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":6.972,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 55}]}},
+{"time":6.972,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 14, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 55}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1542}, { 
+    "frame_type": "ack", "ack_delay": 0.000, "acked_ranges": [[99, 122], [74, 97]], "ect0": 122, "ect1": 0, "ce": 0}, { 
+    "frame_type": "padding"}]}},
+{"time":6.972,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 188741,"bytes_in_flight": 14400,"smoothed_rtt": 0.358,"latest_rtt": 0.343}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 133, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 180777, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 15840}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 134, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 182184, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 17280}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 135, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 183591, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 18720}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 136, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 184998, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 20160}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 137, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 186405, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 21600}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 138, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 187812, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 23040}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 139, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 189219, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 24480}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 140, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 190626, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 25920}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 141, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 192033, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 27360}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.001,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 142, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 193440, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.001,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 28800}},
+{"time":7.001,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.153,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 143, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 194847, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.153,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 30240}},
+{"time":7.153,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.153,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 144, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 196254, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.153,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 31680}},
+{"time":7.153,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.153,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 145, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1424}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 197661, "fin": false, "has_length": false, "raw": {"length": 1407, "data": "5a5a5a5a5a5a5a5a"}}]}},
+{"time":7.153,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 33120}},
+{"time":7.153,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1440}]}},
+{"time":7.153,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 146, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 1063}, "frames": [{ 
+    "frame_type": "stream", "stream_id": 0, "offset": 199068, "fin": true, "raw": {"length": 957, "data": "5a5a5a5a5a5a5a5a"}}, { 
+    "frame_type": "padding"}]}},
+{"time":7.153,"name":"quic:recovery_metrics_updated","data":{"bytes_in_flight": 34199}},
+{"time":7.153,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 1079}]}},
+{"time":7.529,"name":"quic:udp_datagrams_received","tuple":"b1e2eb9b","data":{ "raw": [{"length": 45}]}},
+{"time":7.529,"name":"quic:packet_received","data":{ "header": { "packet_type": "1RTT", "packet_number": 15, "dcid": "4d8d17f8785d7280" }, "raw": {"length": 45}, "frames": [{ 
+    "frame_type": "time_stamp", "time_stamp": 1617}, { 
+    "frame_type": "ack", "ack_delay": 0.184, "acked_ranges": [[99, 146], [74, 97]], "ect0": 146, "ect1": 0, "ce": 0}, { 
+    "frame_type": "connection_close", "error_space": "application", "error": "unknown", "error_code": 0}]}},
+{"time":7.543,"name":"loglevel:info","data":{ "message": "Clearing context on connection close (6)"}},
+{"time":7.529,"name":"quic:recovery_metrics_updated","data":{"congestion_window": 222556,"bytes_in_flight": 0,"smoothed_rtt": 0.337,"latest_rtt": 0.192}},
+{"time":7.560,"name":"quic:spin_bit_updated","data":{ "state": true}},
+{"time":7.560,"name":"quic:packet_sent","data":{ "header": { "packet_type": "1RTT", "packet_number": 147, "dcid": "9ae9e57f62eb6902" }, "raw": {"length": 15}, "frames": [{ 
+    "frame_type": "connection_close", "error_space": "transport", "error": "no_error"}]}},
+{"time":7.560,"name":"quic:udp_datagrams_sent","tuple":"b1e2eb9b","data":{ "raw": [{"length": 31}]}},
+{"time":40.613,"name":"loglevel:info","data":{ "message": "No application callback, event 5 rejected"}},
+{"time":40.636,"name":"loglevel:info","data":{ "message": "Closed. Retrans= 0, spurious= 0, max sp gap = 0, max sp delay = 0, dg-coal: 1.000000"}}]}]}
