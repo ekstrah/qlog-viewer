@@ -380,11 +380,16 @@ fn non_utf8_path_opens() {
     use std::os::unix::ffi::OsStrExt;
     let dir = std::env::temp_dir().join(format!("qlog-core-nonutf8-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    let bytes = std::fs::read(fixture("draft/main15-qlogfile.qlog")).unwrap();
     let path = dir.join(OsStr::from_bytes(b"trace-\xff.qlog"));
-    if std::fs::copy(fixture("draft/main15-qlogfile.qlog"), &path).is_err() {
-        // Some filesystems (e.g. APFS) reject non-UTF-8 names; nothing to test there.
+    if let Err(e) = std::fs::write(&path, &bytes) {
         std::fs::remove_dir_all(&dir).unwrap();
-        return;
+        // APFS rejects names that are not valid UTF-8 (EILSEQ, errno 92); there
+        // is nothing to test there. Anywhere else this is a real failure.
+        if cfg!(target_os = "macos") && e.raw_os_error() == Some(92) {
+            return;
+        }
+        panic!("cannot create {}: {e}", path.display());
     }
     let f = qlog_core::open(&path, &AtomicU64::new(0)).unwrap();
     assert_eq!(f.traces.len(), 2);
