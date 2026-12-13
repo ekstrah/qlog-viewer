@@ -598,6 +598,24 @@ mod tests {
         )
     }
 
+    #[test]
+    fn overflowing_relative_times_do_not_panic() {
+        let s = format!(
+            r#"{{{HEADER}, "traces": [{{"common_fields": {{"time_format": "relative_to_previous_event"}}, "event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [{},{},{}]}}]}}"#,
+            sent(1e308, "initial", 0, 100),
+            sent(1e308, "initial", 1, 100).replace(r#""name""#, r#""group_id": "b", "name""#),
+            sent(0.0, "initial", 2, 100).replace(r#""name""#, r#""group_id": "b", "name""#),
+        );
+        let f = load_bytes(s.into_bytes()).unwrap();
+        let TraceEntry::Trace(t) = &f.traces[0] else {
+            panic!("TraceError")
+        };
+        for g in 0..2 {
+            let d = derive(&f, t, g);
+            assert!(d.sent.pts.iter().all(|p| p[0].is_finite()));
+        }
+    }
+
     fn ys(s: &Series) -> Vec<f64> {
         s.pts.iter().map(|p| p[1]).collect()
     }

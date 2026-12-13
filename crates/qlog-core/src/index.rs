@@ -296,6 +296,13 @@ impl TraceBuilder {
                     }
                 }
             }
+            // A non-finite time is skipped before it can advance relative time:
+            // otherwise every later event would inherit inf or NaN and be lost.
+            if !resolved.is_finite() {
+                warnings.add(WarningKind::TimeNotFinite, off);
+                started = true;
+                continue;
+            }
             running = resolved;
             started = true;
 
@@ -497,6 +504,27 @@ mod tests {
         assert_eq!(w.count(WarningKind::EventMissingTime), 1);
         // "x" was only used by a skipped event, so it is not in the name table.
         assert_eq!(built.index.names, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn non_finite_resolved_times_are_skipped() {
+        let common = CommonDefaults {
+            time_format: Some(TimeFormat::RelativeToPreviousEvent),
+            ..Default::default()
+        };
+        let (b, w) = build(
+            &[
+                head(Some(1.0), Some("a")),
+                head(Some(1e308), Some("a")),
+                head(Some(1e308), Some("a")), // 1e308 + 1e308 overflows to inf
+                head(Some(0.0), Some("a")),
+                head(Some(2.0), Some("a")),
+            ],
+            &common,
+        );
+        assert!(b.index.time_ms.iter().all(|t| t.is_finite()));
+        assert_eq!(b.index.time_ms, vec![1.0, 1e308, 1e308, 1e308]);
+        assert_eq!(w.count(WarningKind::TimeNotFinite), 1);
     }
 
     #[test]

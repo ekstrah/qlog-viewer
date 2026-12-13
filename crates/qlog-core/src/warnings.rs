@@ -58,6 +58,8 @@ pub enum WarningKind {
     LossTrigger,
     /// A `packet_sent` without a RawInfo length; the data plot counts packets.
     NoRawLength,
+    /// An event whose resolved time is not a finite number.
+    TimeNotFinite,
 }
 
 impl WarningKind {
@@ -106,6 +108,7 @@ impl WarningKind {
             Self::NoRawLength => {
                 "packet_sent has no raw length; the data plot counts packets, not bytes"
             }
+            Self::TimeNotFinite => "the event's resolved time is not a finite number; skipped",
         }
     }
 
@@ -135,6 +138,7 @@ impl WarningKind {
             Self::InvertedAckRange => "quic-events-14 §8.13.3",
             Self::LossTrigger => "quic-events-14 §7.4",
             Self::NoRawLength => "spec §6.3; main-schema-15 §10",
+            Self::TimeNotFinite => "main-schema-15 §7.1",
         }
     }
 }
@@ -229,6 +233,7 @@ mod tests {
             InvertedAckRange,
             LossTrigger,
             NoRawLength,
+            TimeNotFinite,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());
