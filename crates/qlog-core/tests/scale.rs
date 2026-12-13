@@ -21,8 +21,13 @@ fn one_gigabyte_loads_within_targets() {
         .unwrap_or(1024);
     let path = std::env::temp_dir().join(format!("qlog-scale-{mb}mb.sqlog"));
     if !path.exists() {
-        let mut w = BufWriter::new(File::create(&path).unwrap());
+        // Write under another name and rename when complete, so an interrupted
+        // run never leaves a partial file that later runs would reuse.
+        let partial = path.with_extension("partial");
+        let mut w = BufWriter::new(File::create(&partial).unwrap());
         qlog_core::synth::write(&mut w, Format::JsonSeq, mb * 1_000_000).unwrap();
+        drop(w);
+        std::fs::rename(&partial, &path).unwrap();
     }
     let start = Instant::now();
     let file = qlog_core::open(&path, &AtomicU64::new(0)).unwrap();

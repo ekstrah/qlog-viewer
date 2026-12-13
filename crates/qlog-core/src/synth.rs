@@ -51,6 +51,8 @@ pub fn write<W: Write>(w: &mut W, format: Format, target_bytes: u64) -> io::Resu
     if format == Format::Json {
         put(w, &mut written, "]}]}")?;
     }
+    // A buffered writer's Drop discards flush errors; surface them here.
+    w.flush()?;
     Ok(n)
 }
 
