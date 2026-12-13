@@ -66,15 +66,17 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     let link = Id::unique(("qlog-viewer congestion x axis", key));
     let gap = ui.spacing().item_spacing.y;
     let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
-    let end = d.end_ms.max(1e-3);
+    let end = d.end_ms.max(1e-3) * (1.0 + X_MARGIN);
+    let shift = ui.input(|i| i.modifiers.shift);
     // `scale` are the series the default y range fits.
     let plot = |id: &str, y_label: &str, scale: &[&Series], bytes: bool, hover: HoverFn| {
-        let top = scale
-            .iter()
-            .filter_map(|s| s.y_range())
-            .map(|r| r[1])
-            .fold(0.0, f64::max);
         let p = Plot::new(id)
+            // Left-drag draws a box to zoom into; Shift+left-drag moves the
+            // view (see `navigate`); the wheel zooms.
+            .allow_drag(false)
+            .allow_scroll(false)
+            .allow_boxed_zoom(!shift)
+            .boxed_zoom_pointer_button(egui::PointerButton::Primary)
             .id(plot_id(id, key))
             .height(height)
             .link_axis(link, [true, false])
@@ -84,7 +86,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             .y_axis_label(y_label)
             .y_axis_min_width(Y_AXIS_WIDTH)
             .default_x_bounds(0.0, end)
-            .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 });
+            .default_y_bounds(0.0, y_top(scale));
         let p = p.label_formatter(hover);
         if bytes {
             p.y_axis_formatter(|mark, range| {
@@ -121,6 +123,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         data_hover,
     )
     .show(ui, |pui| {
+        navigate(pui, end, y_top(&marker_series));
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         let dots = |name: &str, s: &Series, shape, color: Color32, radius| {
@@ -171,6 +174,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         &window_series[..2]
     };
     plot("congestion window", "bytes", scale, true, byte_hover).show(ui, |pui| {
+        navigate(pui, end, y_top(scale));
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["congestion_window", "bytes_in_flight", "ssthresh"]
@@ -183,6 +187,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
 
     let rtt_series = [&d.min_rtt, &d.smoothed_rtt, &d.latest_rtt, &d.rtt_variance];
     plot("congestion rtt", "ms", &rtt_series, false, ms_hover).show(ui, |pui| {
+        navigate(pui, end, y_top(&rtt_series));
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["min_rtt", "smoothed_rtt", "latest_rtt", "rtt_variance"]
@@ -193,6 +198,64 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         }
     });
     clicked
+}
+
+/// The opening x range ends this fraction of the span after the end time.
+const X_MARGIN: f64 = 0.02;
+
+/// How much the wheel zooms per point scrolled: egui's own ctrl+scroll speed.
+const WHEEL_ZOOM_SPEED: f64 = 1.0 / 200.0;
+
+/// The top of the y range a plot opens on: 5% above the highest value of
+/// `scale`.
+fn y_top(scale: &[&Series]) -> f64 {
+    let top = scale
+        .iter()
+        .filter_map(|s| s.y_range())
+        .map(|r| r[1])
+        .fold(0.0, f64::max);
+    if top > 0.0 { top * 1.05 } else { 1.0 }
+}
+
+/// Navigation of one plot (spec §6.3), before it is drawn: Shift+left-drag
+/// moves the view, the wheel zooms around the pointer, and the result stays
+/// inside the opening view, `0..x_max` by `0..y_top`. A box zoom or a zoom by
+/// egui_plot itself lands after this and is brought back on the next frame.
+fn navigate(pui: &mut PlotUi, x_max: f64, y_top: f64) {
+    let b = pui.plot_bounds();
+    let mut x = (b.min()[0], b.max()[0]);
+    let mut y = (b.min()[1], b.max()[1]);
+    let moved = pui.ctx().input(|i| i.modifiers.shift)
+        && pui.response().dragged_by(egui::PointerButton::Primary);
+    if moved {
+        let d = pui.pointer_coordinate_drag_delta();
+        x = (x.0 - f64::from(d.x), x.1 - f64::from(d.x));
+        y = (y.0 - f64::from(d.y), y.1 - f64::from(d.y));
+    }
+    let scroll = pui.ctx().input(|i| i.smooth_scroll_delta.y);
+    if let (true, Some(at), true) = (
+        pui.response().contains_pointer(),
+        pui.pointer_coordinate(),
+        scroll != 0.0,
+    ) {
+        let f = (f64::from(scroll) * WHEEL_ZOOM_SPEED).exp();
+        let about = |(lo, hi): (f64, f64), c: f64| (c - (c - lo) / f, c + (hi - c) / f);
+        x = about(x, at.x);
+        y = about(y, at.y);
+    }
+    let (x, y) = (
+        clamp_range(x.0, x.1, 0.0, x_max),
+        clamp_range(y.0, y.1, 0.0, y_top),
+    );
+    if x != (b.min()[0], b.max()[0]) {
+        pui.set_plot_bounds_x(x.0..=x.1);
+    }
+    if y != (b.min()[1], b.max()[1]) {
+        pui.set_plot_bounds_y(y.0..=y.1);
+    }
+    if moved || scroll != 0.0 {
+        pui.ctx().request_repaint();
+    }
 }
 
 const UNITS: [(&str, f64); 5] = [
@@ -319,6 +382,21 @@ fn data_key(d: &CongestionData) -> Id {
 /// The id of the plot called `name` for the dataset with `key`.
 fn plot_id(name: &str, key: Id) -> Id {
     Id::unique(("qlog-viewer congestion plot", name, key))
+}
+
+/// `lo..hi` moved into `min..max`: shifted back inside with its width kept, or
+/// `min..max` itself when it is wider, not finite or not ascending.
+fn clamp_range(lo: f64, hi: f64, min: f64, max: f64) -> (f64, f64) {
+    let width = hi - lo;
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) || width >= max - min {
+        (min, max)
+    } else if lo < min {
+        (min, min + width)
+    } else if hi > max {
+        (max - width, max)
+    } else {
+        (lo, hi)
+    }
 }
 
 /// The visible x range and the most points to draw: two per pixel column,
@@ -628,7 +706,309 @@ mod view_tests {
         let mem = egui_plot::PlotMemory::load(&ctx, id_b).expect("B's plot has memory");
         let x = [mem.bounds().min()[0], mem.bounds().max()[0]];
         assert_eq!(x[0], 0.0);
-        assert!((x[1] - b.end_ms).abs() < 1e-6, "{x:?} vs {}", b.end_ms);
+        assert!(
+            (x[1] - b.end_ms * 1.02).abs() < 1e-6,
+            "{x:?} vs {}",
+            b.end_ms
+        );
+    }
+
+    /// Runs the view for `frames` frames, 0.1 s apart. `events` are one list per frame; `shift` is held in all of them.
+    fn run_with(
+        ctx: &egui::Context,
+        d: &CongestionData,
+        frames: u32,
+        shift: bool,
+        mut events: Vec<Vec<egui::Event>>,
+    ) {
+        for i in 0..frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                events: events
+                    .get_mut(i as usize)
+                    .map(std::mem::take)
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            let input = if i == 0 {
+                let mut input = input;
+                input.events.insert(
+                    0,
+                    egui::Event::ModifiersChanged(egui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    }),
+                );
+                input
+            } else {
+                input
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(ui, d);
+                });
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    /// The bounds of the plot called `plot`, as `[x_lo, x_hi, y_lo, y_hi]`.
+    fn bounds_of(ctx: &egui::Context, d: &CongestionData, plot: &str) -> [f64; 4] {
+        let mem =
+            egui_plot::PlotMemory::load(ctx, plot_id(plot, data_key(d))).expect("plot has memory");
+        let b = mem.bounds();
+        [b.min()[0], b.max()[0], b.min()[1], b.max()[1]]
+    }
+
+    /// The middle of the data plot's frame, and a context that has shown `d`.
+    fn opened(d: &CongestionData) -> (egui::Context, egui::Pos2) {
+        let ctx = egui::Context::default();
+        run(&ctx, d);
+        let mem = egui_plot::PlotMemory::load(&ctx, plot_id("congestion data", data_key(d)))
+            .expect("plot has memory");
+        let at = mem.transform().frame().center();
+        (ctx, at)
+    }
+
+    fn wheel(y: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn drag(from: egui::Pos2, to: egui::Pos2, shift: bool) -> Vec<Vec<egui::Event>> {
+        let modifiers = egui::Modifiers {
+            shift,
+            ..Default::default()
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: if pressed { from } else { to },
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        vec![
+            vec![egui::Event::PointerMoved(from), button(true)],
+            vec![egui::Event::PointerMoved(from + (to - from) * 0.5)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(false)],
+        ]
+    }
+
+    #[test]
+    fn the_view_opens_with_a_2_percent_margin_after_the_end() {
+        let d = data();
+        let (ctx, _) = opened(&d);
+        for plot in ["congestion data", "congestion window", "congestion rtt"] {
+            let b = bounds_of(&ctx, &d, plot);
+            assert_eq!(b[0], 0.0, "{plot}");
+            assert!((b[1] - d.end_ms * 1.02).abs() < 1e-9, "{plot}: {b:?}");
+        }
+    }
+
+    #[test]
+    fn clamp_range_keeps_a_range_on_the_data() {
+        assert_eq!(clamp_range(2.0, 5.0, 0.0, 10.0), (2.0, 5.0));
+        assert_eq!(clamp_range(0.0, 10.0, 0.0, 10.0), (0.0, 10.0));
+        // Past the right edge: shifted left, same width.
+        assert_eq!(clamp_range(8.0, 12.0, 0.0, 10.0), (6.0, 10.0));
+        // Past the left edge: shifted right, same width.
+        assert_eq!(clamp_range(-3.0, 1.0, 0.0, 10.0), (0.0, 4.0));
+        // Wider than the data: the data.
+        assert_eq!(clamp_range(-1.0, 11.0, 0.0, 10.0), (0.0, 10.0));
+        assert_eq!(clamp_range(-100.0, 5.0, 0.0, 10.0), (0.0, 10.0));
+        // Not a range: the data.
+        for (lo, hi) in [
+            (f64::NAN, 5.0),
+            (1.0, f64::NAN),
+            (f64::NEG_INFINITY, 5.0),
+            (1.0, f64::INFINITY),
+            (5.0, 1.0),
+        ] {
+            assert_eq!(clamp_range(lo, hi, 0.0, 10.0), (0.0, 10.0), "{lo} {hi}");
+        }
+    }
+
+    #[test]
+    fn bounds_outside_the_data_come_back_in_a_frame() {
+        let d = data();
+        let (ctx, _) = opened(&d);
+        let id = plot_id("congestion data", data_key(&d));
+        let open = bounds_of(&ctx, &d, "congestion data");
+        let mut mem = egui_plot::PlotMemory::load(&ctx, id).expect("plot has memory");
+        mem.auto_bounds = egui::Vec2b::FALSE;
+        mem.set_bounds(egui_plot::PlotBounds::from_min_max(
+            [-50.0, -1e6],
+            [open[1] - 1.0, open[3] - 1.0],
+        ));
+        mem.store(&ctx, id);
+        run_with(&ctx, &d, 2, false, vec![]);
+        let b = bounds_of(&ctx, &d, "congestion data");
+        assert!(b[0] >= 0.0 && b[1] <= open[1] + 1e-9, "{b:?}");
+        assert!(b[2] >= 0.0 && b[3] <= open[3] + 1e-9, "{b:?}");
+    }
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer_and_never_past_the_opening_view() {
+        let d = data();
+        let (ctx, at) = opened(&d);
+        let open = bounds_of(&ctx, &d, "congestion data");
+        let mut events = vec![vec![egui::Event::PointerMoved(at), wheel(300.0)]];
+        run_with(&ctx, &d, 8, false, std::mem::take(&mut events));
+        let b = bounds_of(&ctx, &d, "congestion data");
+        assert!(b[1] - b[0] < (open[1] - open[0]) * 0.8, "{b:?}");
+        assert!(b[0] > 0.0 && b[1] < open[1], "{b:?}");
+        // Wheel the other way, a lot: back at the opening view, not beyond.
+        run_with(
+            &ctx,
+            &d,
+            20,
+            false,
+            vec![vec![egui::Event::PointerMoved(at), wheel(-5000.0)]],
+        );
+        let b = bounds_of(&ctx, &d, "congestion data");
+        for (got, want) in b.iter().zip(open) {
+            assert!((got - want).abs() < 1e-6, "{b:?} vs {open:?}");
+        }
+    }
+
+    #[test]
+    fn plain_drag_zooms_a_box_and_shift_drag_moves_the_view() {
+        let d = data();
+        let (ctx, at) = opened(&d);
+        let open = bounds_of(&ctx, &d, "congestion data");
+        // Zoom into the right half with a box first.
+        let a = at + egui::vec2(0.0, -20.0);
+        run_with(
+            &ctx,
+            &d,
+            5,
+            false,
+            drag(a, a + egui::vec2(100.0, 40.0), false),
+        );
+        let boxed = bounds_of(&ctx, &d, "congestion data");
+        assert!(boxed[1] - boxed[0] < (open[1] - open[0]) * 0.5, "{boxed:?}");
+        assert!(boxed[2] > open[2] || boxed[3] < open[3], "{boxed:?}");
+        // Plain drag does not move a view: drag again would zoom, so check the
+        // shifted one only: it keeps the width and moves the view left.
+        run_with(
+            &ctx,
+            &d,
+            5,
+            true,
+            drag(at, at + egui::vec2(60.0, 0.0), true),
+        );
+        let moved = bounds_of(&ctx, &d, "congestion data");
+        let width = |b: [f64; 4]| b[1] - b[0];
+        assert!(
+            (width(moved) - width(boxed)).abs() < 1e-6,
+            "{moved:?} {boxed:?}"
+        );
+        assert!(moved[0] < boxed[0] - 1e-6, "{moved:?} {boxed:?}");
+        // Dragging far right stops at the left edge of the data.
+        run_with(
+            &ctx,
+            &d,
+            5,
+            true,
+            drag(at, at + egui::vec2(5000.0, 0.0), true),
+        );
+        let edge = bounds_of(&ctx, &d, "congestion data");
+        assert!(
+            edge[0] >= 0.0 && (width(edge) - width(boxed)).abs() < 1e-6,
+            "{edge:?}"
+        );
+    }
+
+    #[test]
+    fn a_click_without_a_drag_still_selects_a_marker() {
+        let d = data();
+        let (ctx, _) = opened(&d);
+        let mem = egui_plot::PlotMemory::load(&ctx, plot_id("congestion data", data_key(&d)))
+            .expect("plot has memory");
+        // The last one: the legend covers the top left of the plot.
+        let n = d.sent.len() - 1;
+        let m = d.sent.pts[n];
+        let at = mem
+            .transform()
+            .position_from_point(&PlotPoint::new(m[0], m[1]));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let frames = [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerMoved(at), button(true)],
+            vec![egui::Event::PointerMoved(at), button(false)],
+            vec![],
+        ];
+        let mut got = None;
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    got = got.or(show(ui, &d).1);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(got, Some(d.sent.rows[n]));
+    }
+
+    #[test]
+    fn plain_scroll_does_not_pan() {
+        let d = data();
+        let (ctx, at) = opened(&d);
+        // Zoom in on the wheel, then see that the view only changes in width.
+        run_with(
+            &ctx,
+            &d,
+            8,
+            false,
+            vec![vec![egui::Event::PointerMoved(at), wheel(300.0)]],
+        );
+        let z = bounds_of(&ctx, &d, "congestion data");
+        let centre = |b: [f64; 4]| (b[0] + b[1]) / 2.0;
+        // The pointer is in the middle of the plot: the middle stays.
+        let open = 0.0..=d.end_ms * 1.02;
+        assert!(
+            (centre(z) - (open.end() / 2.0)).abs() < open.end() * 0.05,
+            "{z:?}"
+        );
+        // A sideways wheel does nothing.
+        let sideways = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(200.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        };
+        run_with(
+            &ctx,
+            &d,
+            8,
+            false,
+            vec![vec![egui::Event::PointerMoved(at), sideways]],
+        );
+        assert_eq!(bounds_of(&ctx, &d, "congestion data"), z);
     }
 
     #[test]
