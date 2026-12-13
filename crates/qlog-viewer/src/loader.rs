@@ -18,19 +18,27 @@ pub struct Loading {
 impl Loading {
     /// Starts loading `path` on a new thread; `repaint` is called when done.
     pub fn spawn(path: PathBuf, repaint: impl Fn() + Send + 'static) -> Loading {
-        let progress = Arc::new(AtomicU64::new(0));
         let len = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Self::spawn_with(
+            len,
+            move |progress| qlog_core::open(&path, progress).map_err(|e| e.to_string()),
+            repaint,
+        )
+    }
+
+    /// Runs `work` on a new thread. `len` is the byte count that `work` reports
+    /// progress against. A panic in `work` becomes an error (spec §9.1).
+    fn spawn_with(
+        len: u64,
+        work: impl FnOnce(&AtomicU64) -> Result<LoadedFile, String> + Send + 'static,
+        repaint: impl Fn() + Send + 'static,
+    ) -> Loading {
+        let progress = Arc::new(AtomicU64::new(0));
         let (tx, rx) = channel();
         let worker_progress = Arc::clone(&progress);
         std::thread::spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                qlog_core::open(&path, &worker_progress)
-            }));
-            let msg = match result {
-                Ok(Ok(file)) => Ok(file),
-                Ok(Err(e)) => Err(e.to_string()),
-                Err(_) => Err("internal error while loading this file".to_owned()),
-            };
+            let msg = catch_unwind(AssertUnwindSafe(|| work(&worker_progress)))
+                .unwrap_or_else(|_| Err("internal error while loading this file".to_owned()));
             // The receiver is gone only if the file was closed meanwhile.
             let _ = tx.send(msg);
             repaint();
@@ -89,5 +97,18 @@ mod tests {
         let l = Loading::spawn(dir.join("missing.qlog"), || {});
         assert!(wait(&l).unwrap_err().starts_with("cannot read file"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Spec §9.1: a panic in the worker becomes an error for that file.
+    /// `resume_unwind` panics without running the panic hook, so the test
+    /// output stays clean.
+    #[test]
+    fn a_panic_in_the_worker_becomes_an_error() {
+        let l = Loading::spawn_with(0, |_| std::panic::resume_unwind(Box::new("boom")), || {});
+        assert_eq!(
+            wait(&l).unwrap_err(),
+            "internal error while loading this file"
+        );
+        assert_eq!(l.fraction(), 0.0);
     }
 }
