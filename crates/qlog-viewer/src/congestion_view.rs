@@ -19,6 +19,9 @@ const CLICK_RADIUS: f64 = 8.0;
 /// labels are narrower. Some stacks log ssthresh as u64::MAX, but the window
 /// plot opens on cwnd and bytes_in_flight and cannot zoom out past that, so
 /// an ssthresh above its top stays off the chart and its labels never appear.
+/// The exception is a group that logs neither cwnd nor bytes_in_flight: the
+/// plot then opens on every window series, ssthresh included, and a huge
+/// ssthresh may widen that one axis.
 const Y_AXIS_WIDTH: f32 = 88.0;
 
 /// The layer the view paints on (spec §7). Export reads it back (spec §8).
