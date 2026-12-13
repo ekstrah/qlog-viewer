@@ -2644,6 +2644,7 @@ name = "qlog-core"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "memmap2",
  "serde",
  "serde_json",
 ]

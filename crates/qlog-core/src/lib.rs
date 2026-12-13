@@ -1,12 +1,15 @@
 //! qlog-core: loading and indexing qlog files written to the current IETF
 //! qlog drafts. No GUI dependencies.
 
+pub mod file;
 pub mod head;
 pub mod index;
 pub mod num;
 pub mod trace;
+mod walker;
 pub mod warnings;
 
+pub use file::{FileError, Format, LoadedFile, load_bytes, open};
 pub use index::EventIndex;
 pub use trace::{Trace, TraceEntry, TraceError, TraceMeta};
 pub use warnings::{WarningKind, Warnings};
