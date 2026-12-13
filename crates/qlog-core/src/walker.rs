@@ -94,9 +94,11 @@ impl<'a> Walker<'a, '_> {
         }
     }
 
-    /// Parses the JSON value at the current position. On success the position
-    /// moves past it; on failure it does not move.
+    /// Parses the JSON value at the next token. On success the position moves
+    /// past it; on failure it stays at the start of the token, after any
+    /// whitespace.
     fn value<T: Deserialize<'a>>(&mut self) -> Result<T, Stop> {
+        self.peek();
         let mut it = serde_json::Deserializer::from_slice(&self.b[self.pos..]).into_iter::<T>();
         match it.next() {
             Some(Ok(v)) => {
@@ -454,6 +456,20 @@ mod tests {
         assert!(p.truncated);
         let (_, e) = p.warnings.iter().next().unwrap();
         assert_eq!(e.offsets, vec![s.find(r#""traces""#).unwrap() as u64]);
+    }
+
+    #[test]
+    fn invalid_json_offset_skips_whitespace_before_the_bad_token() {
+        let s = format!("{{{HEADER},\n   \"title\":\n  oops}}");
+        let p = parsed(&s);
+        assert_eq!(p.warnings.count(WarningKind::InvalidJson), 1);
+        let (_, e) = p.warnings.iter().next().unwrap();
+        assert_eq!(e.offsets, vec![s.find("oops").unwrap() as u64]);
+        let s = format!("{{{HEADER}, \"traces\": [{{{SCHEMAS},\n \"title\": \n\t oops}}]}}");
+        let p = parsed(&s);
+        assert_eq!(p.warnings.count(WarningKind::InvalidJson), 1);
+        let (_, e) = p.warnings.iter().next().unwrap();
+        assert_eq!(e.offsets, vec![s.find("oops").unwrap() as u64]);
     }
 
     #[test]
