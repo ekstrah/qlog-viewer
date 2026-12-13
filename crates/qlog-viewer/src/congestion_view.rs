@@ -2,7 +2,7 @@
 //! painted on the view's own layer so that export can read them back (spec §7,
 //! §8).
 
-use egui::{Align2, Color32, Id, LayerId, Order, UiBuilder};
+use egui::{Align2, Color32, Id, LayerId, Order, Rect, UiBuilder};
 use egui_plot::{
     Axis, Corner, HoverPosition, ItemId, ItemIdSet, Legend, Line, MarkerShape, Plot, PlotMemory,
     PlotPoint, PlotUi, Points, Span,
@@ -67,14 +67,25 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     let gap = ui.spacing().item_spacing.y;
     let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
     let end = d.end_ms.max(1e-3) * (1.0 + X_MARGIN);
+    // The three plots, one above the other: a zoom over any of them moves the
+    // x range of all three in the same frame.
+    let stack = Rect::from_min_size(
+        ui.cursor().min,
+        egui::vec2(ui.available_width(), 3.0 * height + 2.0 * gap),
+    );
     let shift = ui.input(|i| i.modifiers.shift);
     // `scale` are the series the default y range fits.
     let plot = |id: &str, y_label: &str, scale: &[&Series], bytes: bool, hover: HoverFn| {
         let p = Plot::new(id)
             // Left-drag draws a box to zoom into; Shift+left-drag moves the
             // view (see `navigate`); the wheel zooms.
+            // Every zoom (wheel, Ctrl/Cmd+wheel, pinch) goes through
+            // `navigate`, so none can leave the data; egui_plot's own zoom and
+            // axis-drag zoom run after it and are off.
             .allow_drag(false)
             .allow_scroll(false)
+            .allow_zoom(false)
+            .allow_axis_zoom_drag(false)
             .allow_boxed_zoom(!shift)
             .boxed_zoom_pointer_button(egui::PointerButton::Primary)
             .id(plot_id(id, key))
@@ -123,7 +134,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         data_hover,
     )
     .show(ui, |pui| {
-        navigate(pui, end, y_top(&marker_series));
+        navigate(pui, end, y_top(&marker_series), stack);
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         let dots = |name: &str, s: &Series, shape, color: Color32, radius| {
@@ -174,7 +185,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         &window_series[..2]
     };
     plot("congestion window", "bytes", scale, true, byte_hover).show(ui, |pui| {
-        navigate(pui, end, y_top(scale));
+        navigate(pui, end, y_top(scale), stack);
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["congestion_window", "bytes_in_flight", "ssthresh"]
@@ -187,7 +198,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
 
     let rtt_series = [&d.min_rtt, &d.smoothed_rtt, &d.latest_rtt, &d.rtt_variance];
     plot("congestion rtt", "ms", &rtt_series, false, ms_hover).show(ui, |pui| {
-        navigate(pui, end, y_top(&rtt_series));
+        navigate(pui, end, y_top(&rtt_series), stack);
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["min_rtt", "smoothed_rtt", "latest_rtt", "rtt_variance"]
@@ -218,10 +229,13 @@ fn y_top(scale: &[&Series]) -> f64 {
 }
 
 /// Navigation of one plot (spec §6.3), before it is drawn: Shift+left-drag
-/// moves the view, the wheel zooms around the pointer, and the result stays
-/// inside the opening view, `0..x_max` by `0..y_top`. A box zoom or a zoom by
-/// egui_plot itself lands after this and is brought back on the next frame.
-fn navigate(pui: &mut PlotUi, x_max: f64, y_top: f64) {
+/// moves the view, the wheel, Ctrl/Cmd+wheel and pinch zoom around the
+/// pointer, and the result stays inside the opening view, `0..x_max` by
+/// `0..y_top`. A box zoom lands after this and is brought back on the next
+/// frame. The plots are linked on x, but one drawn before the zoomed one would
+/// take the new x range a frame late, so the x zoom is applied by every plot
+/// under a pointer that is over `stack` (the y zoom only by the plot it is over).
+fn navigate(pui: &mut PlotUi, x_max: f64, y_top: f64, stack: Rect) {
     let b = pui.plot_bounds();
     let mut x = (b.min()[0], b.max()[0]);
     let mut y = (b.min()[1], b.max()[1]);
@@ -232,16 +246,24 @@ fn navigate(pui: &mut PlotUi, x_max: f64, y_top: f64) {
         x = (x.0 - f64::from(d.x), x.1 - f64::from(d.x));
         y = (y.0 - f64::from(d.y), y.1 - f64::from(d.y));
     }
-    let scroll = pui.ctx().input(|i| i.smooth_scroll_delta.y);
-    if let (true, Some(at), true) = (
-        pui.response().contains_pointer(),
-        pui.pointer_coordinate(),
-        scroll != 0.0,
-    ) {
-        let f = (f64::from(scroll) * WHEEL_ZOOM_SPEED).exp();
-        let about = |(lo, hi): (f64, f64), c: f64| (c - (c - lo) / f, c + (hi - c) / f);
-        x = about(x, at.x);
-        y = about(y, at.y);
+    // Ctrl/Cmd+wheel is in `zoom_delta_2d`, not in `smooth_scroll_delta`, so
+    // it is not counted twice.
+    let (scroll, pinch) = pui
+        .ctx()
+        .input(|i| (i.smooth_scroll_delta.y, i.zoom_delta_2d()));
+    let wheel = (f64::from(scroll) * WHEEL_ZOOM_SPEED).exp();
+    let f = (wheel * f64::from(pinch.x), wheel * f64::from(pinch.y));
+    let zoomed = f != (1.0, 1.0);
+    let pos = pui.ctx().input(|i| i.pointer.hover_pos());
+    let over = pui
+        .ctx()
+        .rect_contains_pointer(pui.response().layer_id, stack);
+    if let (true, Some(pos)) = (zoomed && over, pos) {
+        let about = |(lo, hi): (f64, f64), c: f64, f: f64| (c - (c - lo) / f, c + (hi - c) / f);
+        x = about(x, pui.transform().value_from_position(pos).x, f.0);
+        if let (true, Some(at)) = (pui.response().contains_pointer(), pui.pointer_coordinate()) {
+            y = about(y, at.y, f.1);
+        }
     }
     let (x, y) = (
         clamp_range(x.0, x.1, 0.0, x_max),
@@ -253,7 +275,7 @@ fn navigate(pui: &mut PlotUi, x_max: f64, y_top: f64) {
     if y != (b.min()[1], b.max()[1]) {
         pui.set_plot_bounds_y(y.0..=y.1);
     }
-    if moved || scroll != 0.0 {
+    if moved || zoomed {
         pui.ctx().request_repaint();
     }
 }
@@ -1046,6 +1068,113 @@ mod view_tests {
             .map(|b| b.start_ms)
             .collect();
         assert_eq!(kept, [10.0, 20.4, 30.0]);
+    }
+
+    /// Every plot shows the same x range, inside `0..=end * 1.02`.
+    fn assert_aligned(ctx: &egui::Context, d: &CongestionData, what: &str) {
+        let b = ["congestion data", "congestion window", "congestion rtt"]
+            .map(|p| bounds_of(ctx, d, p));
+        for b in b {
+            assert!(
+                b[0] >= -1e-9 && b[1] <= d.end_ms * 1.02 + 1e-9,
+                "{what}: {b:?}"
+            );
+        }
+        assert!(
+            b.iter().all(|x| x[0] == b[0][0] && x[1] == b[0][1]),
+            "{what}: {b:?}"
+        );
+    }
+
+    /// The middle of the rtt plot's frame.
+    fn rtt_centre(ctx: &egui::Context, d: &CongestionData) -> egui::Pos2 {
+        egui_plot::PlotMemory::load(ctx, plot_id("congestion rtt", data_key(d)))
+            .expect("plot has memory")
+            .transform()
+            .frame()
+            .center()
+    }
+
+    /// `per_frame` is sent on every frame over the rtt plot; no frame may leave the data or the plots apart.
+    fn gesture_stays_aligned(per_frame: impl Fn() -> Vec<egui::Event>, frames: u32) {
+        let d = data();
+        let (ctx, _) = opened(&d);
+        let at = rtt_centre(&ctx, &d);
+        for i in 0..frames {
+            let mut ev = vec![egui::Event::PointerMoved(at)];
+            ev.extend(per_frame());
+            run_with(&ctx, &d, 1, false, vec![ev]);
+            assert_aligned(&ctx, &d, &format!("frame {i}"));
+        }
+        run_with(&ctx, &d, 3, false, vec![]);
+        assert_aligned(&ctx, &d, "after");
+    }
+
+    #[test]
+    fn a_pinch_out_at_the_opening_view_stays_on_the_data_and_aligned() {
+        gesture_stays_aligned(|| vec![egui::Event::Zoom(0.9)], 12);
+    }
+
+    #[test]
+    fn a_pinch_in_then_out_stays_on_the_data_and_aligned() {
+        let d = data();
+        let (ctx, _) = opened(&d);
+        let at = rtt_centre(&ctx, &d);
+        let open = bounds_of(&ctx, &d, "congestion rtt");
+        for z in [1.15_f32; 6].into_iter().chain([0.8_f32; 30]) {
+            run_with(
+                &ctx,
+                &d,
+                1,
+                false,
+                vec![vec![egui::Event::PointerMoved(at), egui::Event::Zoom(z)]],
+            );
+            assert_aligned(&ctx, &d, "pinch");
+        }
+        let b = bounds_of(&ctx, &d, "congestion rtt");
+        assert!(
+            (b[0] - open[0]).abs() < 1e-6 && (b[1] - open[1]).abs() < 1e-6,
+            "{b:?}"
+        );
+    }
+
+    #[test]
+    fn ctrl_wheel_zooms_once_and_stays_on_the_data_and_aligned() {
+        // Zoom out at the opening view: nothing may leave the data.
+        gesture_stays_aligned(
+            || {
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::COMMAND,
+                }]
+            },
+            12,
+        );
+        // Zoom in: the view narrows, and by the zoom only, not zoom plus scroll.
+        let d = data();
+        let (ctx, _) = opened(&d);
+        let at = rtt_centre(&ctx, &d);
+        let open = bounds_of(&ctx, &d, "congestion rtt");
+        let ev = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 40.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        run_with(
+            &ctx,
+            &d,
+            1,
+            false,
+            vec![vec![egui::Event::PointerMoved(at), ev]],
+        );
+        assert_aligned(&ctx, &d, "ctrl+wheel in");
+        let b = bounds_of(&ctx, &d, "congestion rtt");
+        assert!(b[1] - b[0] < (open[1] - open[0]) * 0.99, "{b:?}");
     }
 }
 
