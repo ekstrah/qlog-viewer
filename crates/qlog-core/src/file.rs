@@ -157,7 +157,8 @@ pub fn open(path: &Path, progress: &AtomicU64) -> Result<LoadedFile, FileError> 
     // truncates the file while it is mapped, reads can fault (SIGBUS on Unix);
     // if it rewrites bytes in place, the bytes change under a live `&[u8]`,
     // which is undefined behaviour in Rust. Spec §11 accepts both as the usual
-    // mmap trade-off; on Windows the mapping blocks such writes.
+    // mmap trade-off. On Windows the mapping blocks truncation, not in-place
+    // writes.
     let mmap = unsafe { memmap2::Mmap::map(&file)? };
     load(Bytes::Mmap(mmap), progress)
 }

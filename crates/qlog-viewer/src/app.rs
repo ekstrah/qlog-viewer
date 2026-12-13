@@ -337,7 +337,7 @@ impl App {
                 // A trace can have thousands of groups (main-schema-15 §7.3):
                 // only the rows in view are formatted and drawn.
                 let row_height = ui.spacing().interact_size.y.max(
-                    ui.text_style_height(&egui::TextStyle::Button)
+                    ui.text_style_height(&egui::TextStyle::Body)
                         + 2.0 * ui.spacing().button_padding.y,
                 );
                 egui::ScrollArea::vertical()

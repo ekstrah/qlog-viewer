@@ -338,7 +338,6 @@ impl TraceBuilder {
             let path = ev.path_id.or(common.path_id);
 
             // -0.0 + 0.0 is 0.0, so total_cmp does not order -0.0 before 0.0.
-            // -0.0 + 0.0 is 0.0, so total_cmp does not order -0.0 before 0.0.
             time_ms.push(resolved + 0.0);
             name_col.push(*name_id as u16);
             group_col.push(group);

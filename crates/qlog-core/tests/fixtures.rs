@@ -364,8 +364,8 @@ fn edge_groups_and_paths() {
     assert_eq!(t.events.group, vec![1, 2, 1, 0]);
     assert_eq!(paths(t), vec![None, Some(0), Some(1), None]);
     assert_eq!(paths(trace(&f, 1)), vec![Some(5), Some(0)]);
-    // Trace 1: an event's path_id 0 differs from common_fields' 5.
     assert_eq!(t.warnings.count(WarningKind::CommonFieldOverride), 0);
+    // Trace 1: an event's path_id 0 differs from common_fields' 5.
     assert_eq!(
         trace(&f, 1)
             .warnings
