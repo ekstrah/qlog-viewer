@@ -408,3 +408,65 @@ fn non_utf8_path_opens() {
     assert_eq!(f.traces.len(), 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// spec §6.3 and §10.1 (ACK ranges, uint64 strings, losses, MTU probes) on one
+/// hand-made trace.
+#[test]
+fn edge_congestion_view() {
+    let f = open("edge/congestion.qlog");
+    let t = trace(&f, 0);
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let d = qlog_core::congestion::derive(&f, t, 0);
+    assert!(d.y_is_bytes);
+    // The last packet's size comes from raw.data (main-schema-15 §11.4).
+    assert_eq!(
+        d.sent.pts,
+        vec![
+            [0.0, 1200.0],
+            [1.0, 2200.0],
+            [2.0, 3200.0],
+            [3.0, 4200.0],
+            [12.0, 4204.0]
+        ]
+    );
+    // [[0]] in the Initial space; then [2, 2], ["0"], an inverted range and a
+    // huge one in the application data space. #3 was sent after the ack.
+    assert_eq!(
+        d.acked.pts,
+        vec![
+            [10.0, 1200.0],
+            [11.0, 4200.0],
+            [11.0, 2200.0],
+            [11.0, 3200.0]
+        ]
+    );
+    assert_eq!(d.acked.rows, vec![6, 7, 7, 7]);
+    assert_eq!(d.warnings.count(WarningKind::InvertedAckRange), 1);
+    assert_eq!(d.warnings.total(), 1);
+    assert!(d.lost.is_empty());
+    assert_eq!(d.lost_mtu.pts, vec![[12.0, 4204.0]]);
+    assert_eq!(d.unplaced_losses, 1);
+    assert_eq!(
+        d.cwnd.pts,
+        vec![
+            [5.0, 12000.0],
+            [14.0, 12000.0],
+            [14.0, 6000.0],
+            [20.0, 6000.0]
+        ]
+    );
+    assert_eq!(
+        d.ssthresh.pts,
+        vec![[5.0, u64::MAX as f64], [20.0, u64::MAX as f64]]
+    );
+    assert_eq!(d.rtt_variance.pts, vec![[5.0, 2.5], [20.0, 2.5]]);
+    let states: Vec<(f64, f64, &str)> = d
+        .states
+        .iter()
+        .map(|s| (s.start_ms, s.end_ms, s.state.as_str()))
+        .collect();
+    assert_eq!(
+        states,
+        vec![(6.0, 14.0, "slow_start"), (14.0, 20.0, "recovery")]
+    );
+}

@@ -1,0 +1,18 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"title": "congestion", "vantage_point": {"type": "server"}, "event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [
+  {"time": 0, "name": "quic:packet_sent", "data": {"header": {"packet_type": "initial", "packet_number": 0}, "raw": {"length": 1200}}},
+  {"time": 1, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "raw": {"length": 1000}}},
+  {"time": 2, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": "1"}, "raw": {"length": 1000}}},
+  {"time": 3, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 2}, "raw": {"length": 1000}}},
+  {"time": 5, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 12000, "bytes_in_flight": 4200, "ssthresh": "18446744073709551615", "min_rtt": 10.0, "smoothed_rtt": 12.5, "latest_rtt": 11.0, "rtt_variance": 2.5}},
+  {"time": 6, "name": "quic:congestion_state_updated", "data": {"new": "slow_start"}},
+  {"time": 10, "name": "quic:packet_received", "data": {"header": {"packet_type": "initial", "packet_number": 0}, "frames": [{"frame_type": "ack", "acked_ranges": [[0]]}]}},
+  {"time": 11, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "frames": [{"frame_type": "ack", "acked_ranges": [[2, 2], ["0"], [10, 5], [0, "1000000000000"]]}]}},
+  {"time": 12, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 3}, "raw": {"data": "00112233"}, "is_mtu_probe_packet": true}},
+  {"time": 13, "name": "quic:packet_lost", "data": {"trigger": "pto_expired"}},
+  {"time": 14, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 6000, "bytes_in_flight": 0}},
+  {"time": 14, "name": "quic:congestion_state_updated", "data": {"old": "slow_start", "new": "recovery", "trigger": "persistent_congestion"}},
+  {"time": 15, "name": "quic:packet_lost", "data": {"header": {"packet_type": "1RTT", "packet_number": 3}, "is_mtu_probe_packet": true, "trigger": "time_threshold"}},
+  {"time": 20, "name": "quic:connection_closed", "data": {}}
+ ]}
+]}
