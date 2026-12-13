@@ -63,8 +63,9 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     let gap = ui.spacing().item_spacing.y;
     let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
     let end = d.end_ms.max(1e-3);
-    let plot = |id: &str, y_label: &str, series: &[&Series], bytes: bool| {
-        let top = series
+    // `scale` are the series the default y range fits.
+    let plot = |id: &str, y_label: &str, scale: &[&Series], bytes: bool| {
+        let top = scale
             .iter()
             .filter_map(|s| s.y_range())
             .map(|r| r[1])
@@ -140,7 +141,14 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
         .inner;
 
     let window_series = [&d.cwnd, &d.bytes_in_flight, &d.ssthresh];
-    plot("congestion window", "bytes", &window_series, true).show(ui, |pui| {
+    // ssthresh may be u64::MAX ("no threshold yet"): it is drawn, but the
+    // plot opens on cwnd and bytes_in_flight, unless both are empty.
+    let scale: &[&Series] = if d.cwnd.is_empty() && d.bytes_in_flight.is_empty() {
+        &window_series
+    } else {
+        &window_series[..2]
+    };
+    plot("congestion window", "bytes", scale, true).show(ui, |pui| {
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["congestion_window", "bytes_in_flight", "ssthresh"]
@@ -453,6 +461,39 @@ mod view_tests {
             left("congestion rtt"),
         ];
         assert!(lefts.iter().all(|l| *l == lefts[0]), "{lefts:?}");
+    }
+
+    /// The y range a plot of `d` opens on.
+    fn opening_y(d: &CongestionData, plot: &str) -> [f64; 2] {
+        let ctx = egui::Context::default();
+        run(&ctx, d);
+        let mem =
+            egui_plot::PlotMemory::load(&ctx, plot_id(plot, data_key(d))).expect("plot has memory");
+        [mem.bounds().min()[1], mem.bounds().max()[1]]
+    }
+
+    fn series(y: &[f64]) -> Series {
+        Series::new(
+            y.iter().enumerate().map(|(i, y)| [i as f64, *y]).collect(),
+            (0..y.len() as u32).collect(),
+        )
+    }
+
+    #[test]
+    fn the_window_plot_opens_on_cwnd_and_bytes_in_flight_not_ssthresh() {
+        let mut d = data();
+        d.cwnd = series(&[10_000.0, 100_000.0]);
+        d.bytes_in_flight = series(&[50_000.0]);
+        d.ssthresh = series(&[u64::MAX as f64]);
+        let y = opening_y(&d, "congestion window");
+        assert!((y[1] - 105_000.0).abs() < 1.0, "{y:?}");
+
+        // Without cwnd and bytes_in_flight, ssthresh is all there is.
+        d.cwnd = series(&[]);
+        d.bytes_in_flight = series(&[]);
+        d.ssthresh = series(&[200_000.0]);
+        let y = opening_y(&d, "congestion window");
+        assert!((y[1] - 210_000.0).abs() < 1.0, "{y:?}");
     }
 
     #[test]
