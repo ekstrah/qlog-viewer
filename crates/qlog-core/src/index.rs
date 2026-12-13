@@ -240,6 +240,18 @@ impl TraceBuilder {
         let mut overflowed = false;
         for ev in &events {
             let off = Some(ev.offset);
+            // main-schema-15 §7.5: a field that differs between events must not
+            // be in common_fields; the event's own value is still the one used.
+            let overrides = (ev.time.zip(common.time)).is_some_and(|(a, b)| a != b)
+                || (ev.time_format.zip(common.time_format)).is_some_and(|(a, b)| a != b)
+                || (ev.ref_time.zip(common.reference_time.as_ref()))
+                    .is_some_and(|(i, c)| ref_times[i as usize] != *c)
+                || (ev.name.zip(common_name)).is_some_and(|(a, b)| a != b)
+                || (ev.group.zip(common_group)).is_some_and(|(a, b)| a != b)
+                || (ev.path_id.zip(common.path_id)).is_some_and(|(a, b)| a != b);
+            if overrides {
+                warnings.add(WarningKind::CommonFieldOverride, off);
+            }
             let mut tf = ev
                 .time_format
                 .or(common.time_format)
@@ -499,7 +511,8 @@ mod tests {
         own.group_id = Some(Text(Cow::Borrowed("other")));
         own.path_id = Some(Uint32(0));
         let (b, w) = build(&[head(Some(1.0), None), own], &common);
-        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(w.total(), 1, "{w:?}"); // the override of group and path
+        assert_eq!(w.count(WarningKind::CommonFieldOverride), 1);
         assert_eq!(b.index.name(0), "quic:packet_sent");
         assert_eq!(
             b.groups,
@@ -598,7 +611,9 @@ mod tests {
         let mut h = head(Some(2.0), Some("a"));
         h.reference_time = Some(rt("system", "2019-03-29T22:55:53.672Z")); // +100 ms
         let (b, w) = build(&[h], &common);
-        assert!(w.is_empty(), "{w:?}");
+        // The event's reference_time differs from common_fields' (§7.5).
+        assert_eq!(w.count(WarningKind::CommonFieldOverride), 1);
+        assert_eq!(w.total(), 1, "{w:?}");
         assert_eq!(b.index.time_ms, vec![102.0]);
     }
 
@@ -640,7 +655,8 @@ mod tests {
         let mut h2 = head(Some(1.0), Some("b"));
         h2.reference_time = Some(other);
         let (b, w) = build(&[h1, h2], &common);
-        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(w.count(WarningKind::CommonFieldOverride), 2);
+        assert_eq!(w.total(), 2, "{w:?}");
         assert_eq!(b.index.time_ms, vec![11.0, 12.0]);
     }
 
@@ -695,5 +711,30 @@ mod tests {
         assert_eq!(built.index.path_id(128), Some(128));
         assert_eq!(built.index.path_id(129), None);
         assert_eq!(built.index.path_id(0), Some(0));
+    }
+
+    #[test]
+    fn an_event_that_differs_from_common_fields_is_warned_once() {
+        let common = CommonDefaults {
+            group_id: Some("a".into()),
+            path_id: Some(1),
+            reference_time: Some(rt("system", "2019-03-29T22:55:53.572Z")),
+            ..Default::default()
+        };
+        let a = head(Some(1.0), Some("n"));
+        let mut b_ = head(Some(2.0), Some("n"));
+        b_.group_id = Some(Text(Cow::Borrowed("a")));
+        let mut c = head(Some(3.0), Some("n"));
+        c.group_id = Some(Text(Cow::Borrowed("b")));
+        let mut d = head(Some(4.0), Some("n"));
+        d.path_id = Some(Uint32(2));
+        d.group_id = Some(Text(Cow::Borrowed("b")));
+        let (built, w) = build(&[a, b_, c, d], &common);
+        assert_eq!(w.count(WarningKind::CommonFieldOverride), 2);
+        assert_eq!(w.total(), 2);
+        assert_eq!(built.groups, vec!["".to_string(), "a".into(), "b".into()]);
+        assert_eq!(built.index.group, vec![1, 1, 2, 2]);
+        assert_eq!(built.index.path_id(0), Some(1));
+        assert_eq!(built.index.path_id(3), Some(2));
     }
 }

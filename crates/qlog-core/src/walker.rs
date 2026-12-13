@@ -362,7 +362,9 @@ mod tests {
                 "vantage_point": {{"type": "server"}}, {SCHEMAS}}}], {HEADER}}}"#
         ));
         let t = trace(&p, 0);
-        assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+        // The second event's path_id 0 differs from common_fields' 2.
+        assert_eq!(t.warnings.count(WarningKind::CommonFieldOverride), 1);
+        assert_eq!(t.warnings.total(), 1);
         assert_eq!(t.events.time_ms, vec![10.0, 15.0]);
         assert_eq!(t.groups, vec!["".to_string(), "g".into()]);
         assert_eq!(t.events.group, vec![1, 1]);

@@ -40,6 +40,8 @@ pub enum WarningKind {
     NotTimeOrdered,
     /// More than 65,535 distinct event names in one trace.
     TooManyNames,
+    /// An event has its own value for a field that common_fields also sets, and the two differ; the event's value is used.
+    CommonFieldOverride,
 }
 
 impl WarningKind {
@@ -69,6 +71,9 @@ impl WarningKind {
             }
             Self::NotTimeOrdered => "events are not in time order; sorted (stable)",
             Self::TooManyNames => "more than 65,535 distinct event names; the rest share one entry",
+            Self::CommonFieldOverride => {
+                "an event's value differs from common_fields; the event's value is used"
+            }
         }
     }
 
@@ -90,6 +95,7 @@ impl WarningKind {
             | Self::ReferenceTimeMismatch
             | Self::NotTimeOrdered => "main-schema-15 §7.1",
             Self::TooManyNames => "viewer limit (u16 name ids)",
+            Self::CommonFieldOverride => "main-schema-15 §7.5; multipath-00 §6",
         }
     }
 }
@@ -175,6 +181,7 @@ mod tests {
             ReferenceTimeMismatch,
             NotTimeOrdered,
             TooManyNames,
+            CommonFieldOverride,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());
