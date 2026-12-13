@@ -44,6 +44,10 @@ pub enum WarningKind {
     CommonFieldOverride,
     /// `traces` is present but `[]`.
     TracesEmpty,
+    /// Something other than whitespace follows the root object; ignored.
+    TrailingData,
+    /// The JSON is invalid where reading stopped; the rest of the file is not read.
+    InvalidJson,
 }
 
 impl WarningKind {
@@ -77,6 +81,10 @@ impl WarningKind {
                 "an event's value differs from common_fields; the event's value is used"
             }
             Self::TracesEmpty => "traces is an empty array",
+            Self::TrailingData => "bytes follow the root object; ignored",
+            Self::InvalidJson => {
+                "invalid JSON here; reading stopped, the rest of the file is not read"
+            }
         }
     }
 
@@ -100,6 +108,7 @@ impl WarningKind {
             Self::TooManyNames => "viewer limit (u16 name ids)",
             Self::CommonFieldOverride => "main-schema-15 §7.5; multipath-00 §6",
             Self::TracesEmpty => "main-schema-15 §4, Figure 3",
+            Self::TrailingData | Self::InvalidJson => "RFC 8259 §2; main-schema-15 §11.1",
         }
     }
 }
@@ -187,6 +196,8 @@ mod tests {
             TooManyNames,
             CommonFieldOverride,
             TracesEmpty,
+            TrailingData,
+            InvalidJson,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());

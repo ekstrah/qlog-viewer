@@ -380,7 +380,7 @@ impl App {
                 let name = file_label(slot);
                 if file.truncated {
                     any = true;
-                    let note = format!("{name}: the file ends before its JSON is complete.");
+                    let note = format!("{name}: reading stopped before the JSON was complete.");
                     ui.colored_label(ui.visuals().error_fg_color, note);
                 }
                 any |= !file.warnings.is_empty();
@@ -395,7 +395,7 @@ impl App {
                 if t.truncated {
                     any = true;
                     let note = if t.meta.common_fields.is_some() {
-                        "Trace is truncated: the file ends before the trace is complete."
+                        "Trace is truncated: reading stopped before the trace was complete."
                     } else {
                         "Trace is truncated, and common_fields was never seen: draft defaults were used."
                     };

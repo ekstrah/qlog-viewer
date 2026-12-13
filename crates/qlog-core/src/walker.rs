@@ -17,9 +17,12 @@ use crate::index::TraceBuilder;
 use crate::trace::{Trace, TraceEntry, TraceError, TraceMeta};
 use crate::warnings::{WarningKind, Warnings};
 
-/// The walk ended early: EOF or a syntax error. Everything complete so far is
-/// kept and marked truncated.
-struct Stop;
+/// The walk ended early. Everything complete so far is kept and marked
+/// truncated. `eof` says whether the input simply ran out; otherwise the JSON
+/// is invalid at the position where the walk stopped.
+struct Stop {
+    eof: bool,
+}
 
 struct Walker<'a, 'p> {
     b: &'a [u8],
@@ -41,8 +44,24 @@ pub(crate) fn walk(b: &[u8], start: usize, progress: &AtomicU64) -> Result<Parse
         progress,
     };
     let mut root = Root::default();
-    if w.root(&mut root)?.is_err() {
-        root.parsed.truncated = true;
+    match w.root(&mut root)? {
+        Ok(()) => {
+            // RFC 8259 §2: a JSON text is one value. Anything but whitespace
+            // after the root object is not part of the qlog file.
+            if w.peek().is_some() {
+                let at = w.pos as u64;
+                root.parsed
+                    .warnings
+                    .add(WarningKind::TrailingData, Some(at));
+            }
+        }
+        Err(stop) => {
+            root.parsed.truncated = true;
+            if !stop.eof {
+                let at = w.pos as u64;
+                root.parsed.warnings.add(WarningKind::InvalidJson, Some(at));
+            }
+        }
     }
     if !root.file_schema_seen {
         return Err(FileError::MissingFileSchema);
@@ -65,11 +84,14 @@ impl<'a> Walker<'a, '_> {
     }
 
     fn eat(&mut self, c: u8) -> Result<(), Stop> {
-        if self.peek() == Some(c) {
-            self.pos += 1;
-            Ok(())
-        } else {
-            Err(Stop)
+        match self.peek() {
+            Some(b) if b == c => {
+                self.pos += 1;
+                Ok(())
+            }
+            other => Err(Stop {
+                eof: other.is_none(),
+            }),
         }
     }
 
@@ -82,7 +104,8 @@ impl<'a> Walker<'a, '_> {
                 self.pos += it.byte_offset();
                 Ok(v)
             }
-            _ => Err(Stop),
+            Some(Err(e)) => Err(Stop { eof: e.is_eof() }),
+            None => Err(Stop { eof: true }),
         }
     }
 
@@ -103,34 +126,38 @@ impl<'a> Walker<'a, '_> {
                 self.pos += 1;
                 Ok(false)
             }
-            _ => Err(Stop),
+            other => Err(Stop {
+                eof: other.is_none(),
+            }),
         }
     }
 
     /// Walks the root object. The outer `Result` carries header errors; the
     /// inner one says whether the walk stopped early.
     fn root(&mut self, root: &mut Root) -> Result<Result<(), Stop>, FileError> {
-        if self.eat(b'{').is_err() {
-            return Ok(Err(Stop));
+        if let Err(stop) = self.eat(b'{') {
+            return Ok(Err(stop));
         }
         if self.peek() == Some(b'}') {
             self.pos += 1;
             return Ok(Ok(()));
         }
         loop {
-            let Ok(key) = self.key() else {
-                return Ok(Err(Stop));
+            let key = match self.key() {
+                Ok(key) => key,
+                Err(stop) => return Ok(Err(stop)),
             };
             match key.as_ref() {
                 "qlog_version" | "qlog_format" => return Err(FileError::OldFormat),
                 "traces" => {
-                    if self.traces(root).is_err() {
-                        return Ok(Err(Stop));
+                    if let Err(stop) = self.traces(root) {
+                        return Ok(Err(stop));
                     }
                 }
                 _ => {
-                    let Ok(v) = self.value::<Value>() else {
-                        return Ok(Err(Stop));
+                    let v = match self.value::<Value>() {
+                        Ok(v) => v,
+                        Err(stop) => return Ok(Err(stop)),
                     };
                     match key.as_ref() {
                         "file_schema" => {
@@ -392,6 +419,61 @@ mod tests {
         assert_eq!(p.warnings.total(), 1);
         let (_, e) = p.warnings.iter().next().unwrap();
         assert_eq!(e.offsets, vec![s.find('[').unwrap() as u64]);
+    }
+
+    #[test]
+    fn bytes_after_the_root_object_are_warned() {
+        let s = format!("{{{HEADER}}}\n  {{\"x\": 1}}\n");
+        let p = parsed(&s);
+        assert!(!p.truncated);
+        assert_eq!(p.warnings.count(WarningKind::TrailingData), 1);
+        let (_, e) = p.warnings.iter().next().unwrap();
+        assert_eq!(e.offsets, vec![s.rfind('{').unwrap() as u64]);
+        // Whitespace after the root is fine (RFC 8259 §2).
+        assert!(parsed(&format!("{{{HEADER}}}\r\n\t ")).warnings.is_empty());
+    }
+
+    #[test]
+    fn invalid_json_is_reported_where_reading_stopped() {
+        let full = format!(
+            r#"{{{HEADER}, "traces": [{{{SCHEMAS}, "events": [{{"time": 1, "name": "quic:a", "data": {{}}}}, {{"time": 2, oops}}]}}]}}"#
+        );
+        let p = parsed(&full);
+        assert!(p.truncated);
+        assert_eq!(trace(&p, 0).events.len(), 1);
+        assert_eq!(p.warnings.count(WarningKind::InvalidJson), 1);
+        let (_, e) = p
+            .warnings
+            .iter()
+            .find(|(k, _)| *k == WarningKind::InvalidJson)
+            .unwrap();
+        // The event that does not parse starts here.
+        assert_eq!(e.offsets, vec![full.find(r#"{"time": 2"#).unwrap() as u64]);
+        // A missing separator stops the walk too, at the unexpected byte.
+        let s = format!(r#"{{{HEADER} "traces": []}}"#);
+        let p = parsed(&s);
+        assert!(p.truncated);
+        let (_, e) = p.warnings.iter().next().unwrap();
+        assert_eq!(e.offsets, vec![s.find(r#""traces""#).unwrap() as u64]);
+    }
+
+    #[test]
+    fn a_file_cut_off_is_truncated_without_invalid_json() {
+        let full = format!(
+            r#"{{{HEADER}, "traces": [{{{SCHEMAS}, "events": [{{"time": 1, "name": "quic:a", "data": {{}}}}]}}]}}"#
+        );
+        let cuts = [
+            full.len() - 1,
+            full.len() - 3,
+            full.find("[{").unwrap() + 1,
+            full.find(r#""time""#).unwrap() + 3,
+            full.find(r#"1, "name""#).unwrap(),
+        ];
+        for cut in cuts {
+            let p = parsed(&full[..cut]);
+            assert!(p.truncated, "cut {cut}");
+            assert_eq!(p.warnings.count(WarningKind::InvalidJson), 0, "cut {cut}");
+        }
     }
 
     #[test]
