@@ -53,6 +53,8 @@ pub fn show(ui: &mut egui::Ui, data: &CongestionData) -> (egui::Rect, Option<u32
     (rect, clicked)
 }
 
+type HoverFn = fn(&HoverPosition<'_>) -> Option<String>;
+
 fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     if d.unplaced_losses > 0 {
         ui.label(format!(
@@ -66,7 +68,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
     let end = d.end_ms.max(1e-3);
     // `scale` are the series the default y range fits.
-    let plot = |id: &str, y_label: &str, scale: &[&Series], bytes: bool| {
+    let plot = |id: &str, y_label: &str, scale: &[&Series], bytes: bool, hover: HoverFn| {
         let top = scale
             .iter()
             .filter_map(|s| s.y_range())
@@ -83,6 +85,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             .y_axis_min_width(Y_AXIS_WIDTH)
             .default_x_bounds(0.0, end)
             .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 });
+        let p = p.label_formatter(hover);
         if bytes {
             p.y_axis_formatter(|mark, range| {
                 bytes_label(
@@ -105,48 +108,59 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     ];
     let marker_series = markers.map(|(_, s)| s);
     let y_label = if d.y_is_bytes { "bytes" } else { "packets" };
-    let clicked = plot("congestion data", y_label, &marker_series, d.y_is_bytes)
-        .show(ui, |pui| {
-            bands(pui, d);
-            let (lo, hi, max) = window(pui);
-            let dots = |name: &str, s: &Series, shape, color: Color32, radius| {
-                Points::new(name, s.visible(lo, hi, max))
-                    .shape(shape)
-                    .color(color)
-                    .filled(true)
-                    .radius(radius)
-            };
-            pui.points(dots(
-                "sent",
-                &d.sent,
-                MarkerShape::Circle,
-                Color32::from_rgb(70, 130, 220),
-                1.5,
-            ));
-            pui.points(dots(
-                "acked",
-                &d.acked,
-                MarkerShape::Circle,
-                Color32::from_rgb(60, 170, 90),
-                1.5,
-            ));
-            pui.points(dots(
-                "lost",
-                &d.lost,
-                MarkerShape::Cross,
-                Color32::from_rgb(220, 50, 50),
-                4.0,
-            ));
-            pui.points(dots(
-                "lost (MTU probe)",
-                &d.lost_mtu,
-                MarkerShape::Diamond,
-                Color32::from_rgb(230, 150, 30),
-                4.0,
-            ));
-            click(pui, plot_id("congestion data", key), &markers)
-        })
-        .inner;
+    let data_hover: HoverFn = if d.y_is_bytes {
+        byte_hover
+    } else {
+        packet_hover
+    };
+    let clicked = plot(
+        "congestion data",
+        y_label,
+        &marker_series,
+        d.y_is_bytes,
+        data_hover,
+    )
+    .show(ui, |pui| {
+        bands(pui, d);
+        let (lo, hi, max) = window(pui);
+        let dots = |name: &str, s: &Series, shape, color: Color32, radius| {
+            Points::new(name, s.visible(lo, hi, max))
+                .shape(shape)
+                .color(color)
+                .filled(true)
+                .radius(radius)
+        };
+        pui.points(dots(
+            "sent",
+            &d.sent,
+            MarkerShape::Circle,
+            Color32::from_rgb(70, 130, 220),
+            1.5,
+        ));
+        pui.points(dots(
+            "acked",
+            &d.acked,
+            MarkerShape::Circle,
+            Color32::from_rgb(60, 170, 90),
+            1.5,
+        ));
+        pui.points(dots(
+            "lost",
+            &d.lost,
+            MarkerShape::Cross,
+            Color32::from_rgb(220, 50, 50),
+            4.0,
+        ));
+        pui.points(dots(
+            "lost (MTU probe)",
+            &d.lost_mtu,
+            MarkerShape::Diamond,
+            Color32::from_rgb(230, 150, 30),
+            4.0,
+        ));
+        click(pui, plot_id("congestion data", key), &markers)
+    })
+    .inner;
 
     let window_series = [&d.cwnd, &d.bytes_in_flight, &d.ssthresh];
     // ssthresh may be u64::MAX ("no threshold yet"): it is drawn, but the
@@ -156,7 +170,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     } else {
         &window_series[..2]
     };
-    plot("congestion window", "bytes", scale, true).show(ui, |pui| {
+    plot("congestion window", "bytes", scale, true, byte_hover).show(ui, |pui| {
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["congestion_window", "bytes_in_flight", "ssthresh"]
@@ -168,7 +182,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     });
 
     let rtt_series = [&d.min_rtt, &d.smoothed_rtt, &d.latest_rtt, &d.rtt_variance];
-    plot("congestion rtt", "ms", &rtt_series, false).show(ui, |pui| {
+    plot("congestion rtt", "ms", &rtt_series, false, ms_hover).show(ui, |pui| {
         bands(pui, d);
         let (lo, hi, max) = window(pui);
         for (name, s) in ["min_rtt", "smoothed_rtt", "latest_rtt", "rtt_variance"]
@@ -252,23 +266,34 @@ fn bytes_value(value: f64) -> String {
     }
 }
 
-/// The hover label of a byte plot: the series name if any, x in ms, y in
-/// byte units.
+/// The hover label of a byte plot.
 fn byte_hover(pos: &HoverPosition<'_>) -> Option<String> {
-    Some(match pos {
+    hover(pos, bytes_value)
+}
+
+/// The hover label of the packets plot.
+fn packet_hover(pos: &HoverPosition<'_>) -> Option<String> {
+    hover(pos, |y| format!("{} packets", y.round()))
+}
+
+/// The hover label of the RTT plot.
+fn ms_hover(pos: &HoverPosition<'_>) -> Option<String> {
+    hover(pos, |y| format!("{y:.2} ms"))
+}
+
+/// A hover label: the series name if any, x in ms, y as `value` writes it.
+fn hover(pos: &HoverPosition<'_>, value: fn(f64) -> String) -> Option<String> {
+    let (name, p) = match pos {
         HoverPosition::NearDataPoint {
             plot_name,
             position,
             ..
-        } => format!(
-            "{plot_name}\nx = {:.3} ms\ny = {}",
-            position.x,
-            bytes_value(position.y)
-        ),
-        HoverPosition::Elsewhere { position } => {
-            format!("x = {:.3} ms\ny = {}", position.x, bytes_value(position.y))
+        } if !plot_name.is_empty() => (format!("{plot_name}\n"), position),
+        HoverPosition::NearDataPoint { position, .. } | HoverPosition::Elsewhere { position } => {
+            (String::new(), position)
         }
-    })
+    };
+    Some(format!("{name}x = {:.3} ms\ny = {}", p.x, value(p.y)))
 }
 
 /// Identifies a dataset by its content. The plots' ids and the x link group
@@ -483,6 +508,38 @@ mod view_tests {
         assert_eq!(bytes_value(2_733_000_000.0), "2.73 GB");
         assert_eq!(bytes_value(999.0), "999 B");
         assert_eq!(bytes_value(1_500_000.0), "1.5 MB");
+    }
+
+    #[test]
+    fn every_plot_has_the_same_hover_readout() {
+        let near = |name, y| HoverPosition::NearDataPoint {
+            plot_name: name,
+            position: PlotPoint::new(12.3456, y),
+            index: 0,
+        };
+        let at = |y| HoverPosition::Elsewhere {
+            position: PlotPoint::new(12.3456, y),
+        };
+        assert_eq!(
+            byte_hover(&near("cwnd", 2_733_000.0)).as_deref(),
+            Some("cwnd\nx = 12.346 ms\ny = 2.73 MB")
+        );
+        assert_eq!(
+            packet_hover(&near("sent", 1234.0)).as_deref(),
+            Some("sent\nx = 12.346 ms\ny = 1234 packets")
+        );
+        assert_eq!(
+            ms_hover(&near("min_rtt", 25.0)).as_deref(),
+            Some("min_rtt\nx = 12.346 ms\ny = 25.00 ms")
+        );
+        assert_eq!(
+            ms_hover(&at(0.126)).as_deref(),
+            Some("x = 12.346 ms\ny = 0.13 ms")
+        );
+        assert_eq!(
+            packet_hover(&at(7.0)).as_deref(),
+            Some("x = 12.346 ms\ny = 7 packets")
+        );
     }
 
     #[test]
