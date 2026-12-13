@@ -111,7 +111,8 @@ fn kind_of(name: &str) -> Option<Kind> {
     }
 }
 
-/// An event's `data`, typed. Other event fields are read from the index.
+/// An event's `data`, typed (main-schema-15 §7, Abstract Event Class, Figure 14:
+/// `data: $ProtocolEventData`). Other event fields are read from the index.
 #[derive(Deserialize)]
 struct Event<T> {
     data: Option<T>,
