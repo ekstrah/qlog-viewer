@@ -1,5 +1,6 @@
-//! Background loading with progress (spec §6.1). A panic in the worker is
-//! caught at the thread boundary and reported as an internal error (spec §9.1).
+//! Background work: loading files with progress (spec §6.1) and deriving view
+//! data (spec §5.8). A panic in a worker is caught at the thread boundary and
+//! reported as an internal error (spec §9.1).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -9,10 +10,46 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use qlog_core::LoadedFile;
 
+/// One piece of work on its own thread, with its result.
+pub struct Job<T> {
+    rx: Receiver<Result<T, String>>,
+    /// The message when the worker panics.
+    panic_msg: &'static str,
+}
+
+impl<T: Send + 'static> Job<T> {
+    /// Runs `work` on a new thread; `repaint` is called when it is done. A
+    /// panic in `work` becomes `Err(panic_msg)` (spec §9.1).
+    pub fn spawn(
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+        panic_msg: &'static str,
+        repaint: impl Fn() + Send + 'static,
+    ) -> Job<T> {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let msg =
+                catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(panic_msg.to_owned()));
+            // The receiver is gone only if its owner was dropped meanwhile.
+            let _ = tx.send(msg);
+            repaint();
+        });
+        Job { rx, panic_msg }
+    }
+
+    /// The result, once the worker has finished.
+    pub fn poll(&self) -> Option<Result<T, String>> {
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(self.panic_msg.to_owned())),
+        }
+    }
+}
+
 pub struct Loading {
     progress: Arc<AtomicU64>,
     len: u64,
-    rx: Receiver<Result<LoadedFile, String>>,
+    job: Job<LoadedFile>,
 }
 
 impl Loading {
@@ -34,16 +71,13 @@ impl Loading {
         repaint: impl Fn() + Send + 'static,
     ) -> Loading {
         let progress = Arc::new(AtomicU64::new(0));
-        let (tx, rx) = channel();
         let worker_progress = Arc::clone(&progress);
-        std::thread::spawn(move || {
-            let msg = catch_unwind(AssertUnwindSafe(|| work(&worker_progress)))
-                .unwrap_or_else(|_| Err("internal error while loading this file".to_owned()));
-            // The receiver is gone only if the file was closed meanwhile.
-            let _ = tx.send(msg);
-            repaint();
-        });
-        Loading { progress, len, rx }
+        let job = Job::spawn(
+            move || work(&worker_progress),
+            "internal error while loading this file",
+            repaint,
+        );
+        Loading { progress, len, job }
     }
 
     /// Fraction of the file read so far, 0.0 to 1.0.
@@ -56,13 +90,7 @@ impl Loading {
 
     /// The result, once the worker has finished.
     pub fn poll(&self) -> Option<Result<LoadedFile, String>> {
-        match self.rx.try_recv() {
-            Ok(r) => Some(r),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(
-                "internal error: the loader stopped without a result".to_owned(),
-            )),
-        }
+        self.job.poll()
     }
 }
 
@@ -110,5 +138,26 @@ mod tests {
             "internal error while loading this file"
         );
         assert_eq!(l.fraction(), 0.0);
+    }
+
+    #[test]
+    fn a_job_returns_its_result_or_its_panic_message() {
+        let poll = |j: &Job<u32>| {
+            let start = Instant::now();
+            loop {
+                if let Some(r) = j.poll() {
+                    return r;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10), "job timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(poll(&Job::spawn(|| Ok(7), "boom", || {})), Ok(7));
+        let j = Job::<u32>::spawn(
+            || std::panic::resume_unwind(Box::new(1)),
+            "derivation failed",
+            || {},
+        );
+        assert_eq!(poll(&j), Err("derivation failed".to_owned()));
     }
 }
