@@ -3,6 +3,10 @@
 //! cargo test --release -p qlog-core --test scale -- --ignored --nocapture
 //!
 //! QLOG_SCALE_MB sets the file size (default 1024).
+//!
+//! cargo test --release -p qlog-core --test scale lod -- --ignored --nocapture
+//!
+//! times the level-of-detail pyramid on 10M points (spec §4, M2).
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -10,6 +14,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use qlog_core::filter::{EventFilter, filter_rows};
+use qlog_core::lod::Series;
 use qlog_core::{Format, TraceEntry};
 
 #[test]
@@ -53,4 +58,41 @@ fn one_gigabyte_loads_within_targets() {
     if mb >= 1024 {
         assert!(load.as_secs_f64() < 10.0, "load took {load:?}");
     }
+}
+
+/// spec §4 (M2): a zoomed-out 10M-point series draws at interactive rates. A
+/// frame draws a few series of at most two points per pixel, so the time to
+/// pick them must stay far below a 16 ms frame.
+#[test]
+#[ignore = "large; run by hand before closing a milestone"]
+fn lod_10m_points() {
+    const N: usize = 10_000_000;
+    let mut y = 0.0;
+    let pts: Vec<[f64; 2]> = (0..N)
+        .map(|i| {
+            // A sawtooth with a collapse every 100k points, like a cwnd.
+            y = if i % 100_000 == 0 { 1.0 } else { y + 1.0 };
+            [i as f64 * 0.001, y]
+        })
+        .collect();
+    let rows = (0..N as u32).collect();
+    let start = Instant::now();
+    let s = Series::new(pts, rows);
+    let build = start.elapsed();
+    let mb = s.heap_bytes() as f64 / 1e6;
+
+    let last_x = s.pts[N - 1][0];
+    let start = Instant::now();
+    let full = s.visible(0.0, last_x, 2 * 2560);
+    let zoomed = s.visible(last_x * 0.4, last_x * 0.41, 2 * 2560);
+    let pick = start.elapsed();
+    println!(
+        "{N} points: pyramid built in {build:?} ({mb:.0} MB), two visible() calls in {pick:?} -> {} + {} points",
+        full.len(),
+        zoomed.len()
+    );
+    assert!(full.len() <= 2 * 2560 && zoomed.len() <= 2 * 2560);
+    assert!(full.iter().any(|p| p[1] == 1.0), "the collapses survive");
+    assert!(pick.as_secs_f64() < 0.005, "visible() took {pick:?}");
+    assert!(build.as_secs_f64() < 1.0, "the pyramid took {build:?}");
 }
