@@ -1,19 +1,39 @@
-//! The app shell (spec §6.1): files and traces on the left, the event list in
-//! the middle, event detail on the right, warnings at the bottom.
+//! The app shell (spec §6.1): files and traces on the left, the selected
+//! view (Events or Congestion) in the middle, event detail on the right,
+//! warnings at the bottom.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use qlog_core::congestion::{self, CongestionData};
 use qlog_core::trace::VantagePointType;
 use qlog_core::{LoadedFile, Trace, TraceEntry, Warnings};
 
+use crate::congestion_view;
 use crate::event_list::{self, EventList};
-use crate::loader::Loading;
+use crate::loader::{Job, Loading};
 
 enum FileState {
     Loading(Loading),
-    Loaded(LoadedFile),
+    /// Shared with background derivations (spec §5.8).
+    Loaded(Arc<LoadedFile>),
     Failed(String),
+}
+
+/// A view's derived data (spec §5.8): being derived, ready, or failed.
+enum Derived<T> {
+    Running(Job<T>),
+    Ready(Arc<T>),
+    Failed(String),
+}
+
+/// The views in the middle panel (spec §6.1). Later milestones add more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Events,
+    Congestion,
 }
 
 struct FileSlot {
@@ -25,6 +45,8 @@ struct FileSlot {
     group_counts: Vec<Vec<u64>>,
     /// The groups that have events, per trace entry (see [`used_groups`]).
     used_groups: Vec<Vec<u32>>,
+    /// Congestion view data per (trace entry, group), derived when first shown.
+    congestion: HashMap<(usize, u32), Derived<CongestionData>>,
 }
 
 /// The selected trace and group (spec §3.4); `group` is `None` for all groups
@@ -59,6 +81,7 @@ pub struct App {
     /// replaced until the selection changes.
     shown_row: Option<u32>,
     show_about: bool,
+    tab: Tab,
 }
 
 /// Height of the scrolling group list under a trace row.
@@ -76,6 +99,7 @@ impl App {
             detail: Detail::None,
             shown_row: None,
             show_about: false,
+            tab: Tab::Events,
         };
         for p in paths {
             app.open(ctx, p);
@@ -105,6 +129,7 @@ impl App {
                 slot.key = key;
                 slot.group_counts.clear();
                 slot.used_groups.clear();
+                slot.congestion.clear();
             }
             Some(i) => self.focus(i),
             None => self.files.push(FileSlot {
@@ -113,6 +138,7 @@ impl App {
                 key,
                 group_counts: Vec::new(),
                 used_groups: Vec::new(),
+                congestion: HashMap::new(),
             }),
         }
     }
@@ -158,7 +184,7 @@ impl App {
                         })
                         .collect();
                     slot.used_groups = slot.group_counts.iter().map(|c| used_groups(c)).collect();
-                    slot.state = FileState::Loaded(file);
+                    slot.state = FileState::Loaded(Arc::new(file));
                 }
                 Some(Err(e)) => slot.state = FileState::Failed(e),
             }
@@ -188,6 +214,75 @@ impl App {
         match file.traces.get(sel.trace)? {
             TraceEntry::Trace(t) => Some((file, t)),
             TraceEntry::Error(_) => None,
+        }
+    }
+
+    /// The congestion data of the selected (trace, group), started in the
+    /// background the first time it is asked for. `None` when no single group
+    /// is selected: the view needs one connection (spec §3.4).
+    fn congestion(&mut self, ctx: &egui::Context) -> Option<&Derived<CongestionData>> {
+        let sel = self.selection?;
+        let group = sel.group?;
+        let slot = self.files.get_mut(sel.file)?;
+        let FileState::Loaded(file) = &slot.state else {
+            return None;
+        };
+        let entry = slot
+            .congestion
+            .entry((sel.trace, group))
+            .or_insert_with(|| {
+                let file = Arc::clone(file);
+                let ctx = ctx.clone();
+                Derived::Running(Job::spawn(
+                    move || match file.traces.get(sel.trace) {
+                        Some(TraceEntry::Trace(t)) => Ok(congestion::derive(&file, t, group)),
+                        _ => Err("not a trace".to_owned()),
+                    },
+                    "internal error while deriving the congestion view",
+                    move || ctx.request_repaint(),
+                ))
+            });
+        if let Derived::Running(job) = entry
+            && let Some(result) = job.poll()
+        {
+            *entry = match result {
+                Ok(d) => Derived::Ready(Arc::new(d)),
+                Err(e) => Derived::Failed(e),
+            };
+        }
+        Some(entry)
+    }
+
+    fn congestion_ui(&mut self, ui: &mut egui::Ui) {
+        let data = match self.congestion(ui.ctx()) {
+            None => {
+                ui.label(
+                    "The congestion view shows one connection: select one group under the trace.",
+                );
+                return;
+            }
+            Some(Derived::Running(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Deriving the congestion view…");
+                });
+                return;
+            }
+            Some(Derived::Failed(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                return;
+            }
+            Some(Derived::Ready(d)) => Arc::clone(d),
+        };
+        if data.is_empty() {
+            ui.label("This group has no packet_sent, recovery_metrics_updated or congestion_state_updated events.");
+            return;
+        }
+        let (_, clicked) = congestion_view::show(ui, &data);
+        if let Some(row) = clicked
+            && let Some(list) = &mut self.list
+        {
+            list.selected = Some(row);
         }
     }
 
@@ -405,6 +500,16 @@ impl App {
                 if let Some(off) = warning_rows(ui, "trace", &t.warnings) {
                     open_at = Some((sel.file, off));
                 }
+                // Warnings the congestion view found while deriving (spec §9.2).
+                if let Some(g) = sel.group
+                    && let Some(Derived::Ready(d)) =
+                        self.files[sel.file].congestion.get(&(sel.trace, g))
+                {
+                    any |= !d.warnings.is_empty();
+                    if let Some(off) = warning_rows(ui, "congestion", &d.warnings) {
+                        open_at = Some((sel.file, off));
+                    }
+                }
             }
             if !any {
                 ui.label("None.");
@@ -458,11 +563,11 @@ impl App {
                     .desired_width(f32::INFINITY),
             );
         });
-        if show
-            && let Some(list) = &mut self.list
-            && !list.show_selected()
-        {
-            list.selected = None;
+        if show && let Some(list) = &mut self.list {
+            self.tab = Tab::Events;
+            if !list.show_selected() {
+                list.selected = None;
+            }
         }
     }
 
@@ -580,6 +685,15 @@ impl eframe::App for App {
                 ui.label("Select a trace on the left.");
                 return;
             };
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Events, "Events");
+                ui.selectable_value(&mut self.tab, Tab::Congestion, "Congestion");
+            });
+            ui.separator();
+            if self.tab == Tab::Congestion {
+                self.congestion_ui(ui);
+                return;
+            }
             let FileState::Loaded(file) = &self.files[sel.file].state else {
                 return;
             };
@@ -702,6 +816,40 @@ mod tests {
         assert_eq!(file.traces.len(), 1);
         drop(app); // release the file mapping before deleting the file
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn congestion_data_is_derived_in_the_background_and_cached() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, vec![path]);
+        let start = std::time::Instant::now();
+        let ready = loop {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            app.poll_loaders(&ctx);
+            if matches!(app.files[0].state, FileState::Loaded(_)) && app.selection.is_none() {
+                app.focus(0);
+            }
+            match app.congestion(&ctx) {
+                Some(Derived::Ready(d)) => break Arc::clone(d),
+                Some(Derived::Failed(e)) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        assert_eq!(ready.sent.len(), 5);
+        // Asking again returns the cached data, not a new derivation.
+        let Some(Derived::Ready(again)) = app.congestion(&ctx) else {
+            panic!("not cached")
+        };
+        assert!(Arc::ptr_eq(&ready, again));
+        // All groups: no single connection, so no data.
+        app.select(Selection {
+            file: 0,
+            trace: 0,
+            group: None,
+        });
+        assert!(app.congestion(&ctx).is_none());
     }
 
     #[test]
