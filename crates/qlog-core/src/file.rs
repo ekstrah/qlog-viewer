@@ -12,29 +12,35 @@ use serde_json::Value;
 
 use crate::head::TimeFormat;
 use crate::trace::{Trace, TraceEntry};
-use crate::walker;
 use crate::warnings::{WarningKind, Warnings};
+use crate::{seq, walker};
 
 pub const FILE_SCHEMA_CONTAINED: &str = "urn:ietf:params:qlog:file:contained";
+pub const FILE_SCHEMA_SEQUENTIAL: &str = "urn:ietf:params:qlog:file:sequential";
 pub const MEDIA_TYPE_JSON: &str = "application/qlog+json";
+pub const MEDIA_TYPE_JSON_SEQ: &str = "application/qlog+json-seq";
 
 /// The serialization, detected from the content, never from the extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     /// main-schema-15 §11.1, QlogFile.
     Json,
+    /// main-schema-15 §11.2, QlogFileSeq.
+    JsonSeq,
 }
 
 impl Format {
     pub fn file_schema(self) -> &'static str {
         match self {
             Format::Json => FILE_SCHEMA_CONTAINED,
+            Format::JsonSeq => FILE_SCHEMA_SEQUENTIAL,
         }
     }
 
     pub fn media_type(self) -> &'static str {
         match self {
             Format::Json => MEDIA_TYPE_JSON,
+            Format::JsonSeq => MEDIA_TYPE_JSON_SEQ,
         }
     }
 }
@@ -43,7 +49,7 @@ impl Format {
 #[derive(Debug)]
 pub enum FileError {
     Io(io::Error),
-    /// The content does not start with `{`.
+    /// The content starts with neither `{` nor RS.
     NotQlog,
     /// `qlog_version` or `qlog_format`: qlog 0.3/0.4 or earlier.
     OldFormat,
@@ -52,6 +58,10 @@ pub enum FileError {
         found: String,
         expected: &'static str,
     },
+    /// The JSON-SEQ header record has no `trace` object.
+    MissingTrace,
+    /// The JSON-SEQ header record is not a JSON object.
+    BadHeader(String),
 }
 
 impl fmt::Display for FileError {
@@ -64,6 +74,8 @@ impl fmt::Display for FileError {
             FileError::UnknownFileSchema { found, expected } => {
                 write!(f, "unsupported file_schema {found:?} (expected {expected})")
             }
+            FileError::MissingTrace => f.write_str("JSON-SEQ header has no trace object"),
+            FileError::BadHeader(e) => write!(f, "malformed JSON-SEQ header: {e}"),
         }
     }
 }
@@ -155,6 +167,7 @@ fn load(bytes: Bytes, progress: &AtomicU64) -> Result<LoadedFile, FileError> {
     let (format, start) = detect(&bytes)?;
     let parsed = match format {
         Format::Json => walker::walk(&bytes, start, progress)?,
+        Format::JsonSeq => seq::split(&bytes, start, progress)?,
     };
     Ok(LoadedFile {
         format,
@@ -185,7 +198,7 @@ pub(crate) fn salvage(v: &Value) -> (Option<f64>, Option<TimeFormat>) {
 }
 
 /// Skips a UTF-8 BOM and whitespace, then detects the format from the first
-/// byte: `{` for JSON. Returns the position of that byte.
+/// byte: RS for JSON-SEQ, `{` for JSON. Returns the position of that byte.
 pub(crate) fn detect(bytes: &[u8]) -> Result<(Format, usize), FileError> {
     let mut i = if bytes.starts_with(b"\xEF\xBB\xBF") {
         3
@@ -196,6 +209,7 @@ pub(crate) fn detect(bytes: &[u8]) -> Result<(Format, usize), FileError> {
         i += 1;
     }
     match bytes.get(i) {
+        Some(0x1E) => Ok((Format::JsonSeq, i)),
         Some(b'{') => Ok((Format::Json, i)),
         _ => Err(FileError::NotQlog),
     }
@@ -231,14 +245,8 @@ mod tests {
     fn detects_format_after_bom_and_whitespace() {
         assert_eq!(detect(b"{}").unwrap(), (Format::Json, 0));
         assert_eq!(detect(b"\xEF\xBB\xBF \r\n{").unwrap(), (Format::Json, 6));
-        for bad in [
-            &b""[..],
-            b"   ",
-            b"[1]",
-            b"qlog",
-            b"\xEF\xBB\xBF",
-            b"\x1E{}",
-        ] {
+        assert_eq!(detect(b"\n\x1E{}").unwrap(), (Format::JsonSeq, 1));
+        for bad in [&b""[..], b"   ", b"[1]", b"qlog", b"\xEF\xBB\xBF"] {
             assert!(matches!(detect(bad), Err(FileError::NotQlog)));
         }
     }
@@ -247,9 +255,8 @@ mod tests {
     fn file_schema_must_match_the_format() {
         let v = |s: &str| Value::String(s.into());
         assert!(check_file_schema(Format::Json, &v(FILE_SCHEMA_CONTAINED)).is_ok());
-        assert!(
-            check_file_schema(Format::Json, &v("urn:ietf:params:qlog:file:sequential")).is_err()
-        );
+        assert!(check_file_schema(Format::JsonSeq, &v(FILE_SCHEMA_SEQUENTIAL)).is_ok());
+        assert!(check_file_schema(Format::Json, &v(FILE_SCHEMA_SEQUENTIAL)).is_err());
         assert!(check_file_schema(Format::Json, &Value::from(5)).is_err());
     }
 
@@ -264,10 +271,10 @@ mod tests {
         assert!(w.is_empty());
         check_serialization_format(
             Format::Json,
-            Some(&Value::from("application/qlog+json-seq")),
+            Some(&Value::from(MEDIA_TYPE_JSON_SEQ)),
             &mut w,
         );
-        check_serialization_format(Format::Json, None, &mut w);
+        check_serialization_format(Format::JsonSeq, None, &mut w);
         assert_eq!(w.count(WarningKind::SerializationFormat), 2);
     }
 

@@ -5,6 +5,7 @@ pub mod file;
 pub mod head;
 pub mod index;
 pub mod num;
+mod seq;
 pub mod trace;
 mod walker;
 pub mod warnings;
