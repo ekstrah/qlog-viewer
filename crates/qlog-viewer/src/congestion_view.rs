@@ -3,7 +3,10 @@
 //! §8).
 
 use egui::{Align2, Color32, Id, LayerId, Order, UiBuilder};
-use egui_plot::{Axis, Corner, Legend, Line, MarkerShape, Plot, PlotPoint, PlotUi, Points, Span};
+use egui_plot::{
+    Axis, Corner, ItemId, ItemIdSet, Legend, Line, MarkerShape, Plot, PlotMemory, PlotPoint,
+    PlotUi, Points, Span,
+};
 use qlog_core::congestion::CongestionData;
 use qlog_core::lod::Series;
 
@@ -72,9 +75,15 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
             .default_y_bounds(0.0, if top > 0.0 { top * 1.05 } else { 1.0 })
     };
 
-    let markers = [&d.sent, &d.acked, &d.lost, &d.lost_mtu];
+    let markers = [
+        ("sent", &d.sent),
+        ("acked", &d.acked),
+        ("lost", &d.lost),
+        ("lost (MTU probe)", &d.lost_mtu),
+    ];
+    let marker_series = markers.map(|(_, s)| s);
     let y_label = if d.y_is_bytes { "bytes" } else { "packets" };
-    let clicked = plot("congestion data", y_label, &markers)
+    let clicked = plot("congestion data", y_label, &marker_series)
         .show(ui, |pui| {
             bands(pui, d);
             let (lo, hi, max) = window(pui);
@@ -113,7 +122,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
                 Color32::from_rgb(230, 150, 30),
                 4.0,
             ));
-            click(pui, &markers)
+            click(pui, plot_id("congestion data", key), &markers)
         })
         .inner;
 
@@ -189,8 +198,19 @@ fn bands(pui: &mut PlotUi, d: &CongestionData) {
     }
 }
 
-/// The row of the marker clicked, if the plot was clicked near one.
-fn click(pui: &PlotUi, markers: &[&Series]) -> Option<u32> {
+/// The marker series whose legend entry is not hidden. egui_plot keeps the
+/// hidden set by [`ItemId`] of the name an item is drawn with.
+fn shown<'a>(markers: &[(&str, &'a Series)], hidden: &ItemIdSet) -> Vec<&'a Series> {
+    markers
+        .iter()
+        .filter(|(name, _)| !hidden.contains(&ItemId::new(name)))
+        .map(|&(_, s)| s)
+        .collect()
+}
+
+/// The row of the visible marker clicked, if the plot `plot` was clicked near
+/// one.
+fn click(pui: &PlotUi, plot: Id, markers: &[(&str, &Series)]) -> Option<u32> {
     if !pui.response().clicked() {
         return None;
     }
@@ -202,7 +222,9 @@ fn click(pui: &PlotUi, markers: &[&Series]) -> Option<u32> {
         let screen = t.position_from_point(&PlotPoint::new(p[0], p[1]));
         f64::from(screen.distance(pointer))
     };
-    pick(markers, at.x - dx, at.x + dx, dist)
+    let hidden = PlotMemory::load(pui.ctx(), plot).map(|m| m.hidden_items);
+    let markers = shown(markers, &hidden.unwrap_or_default());
+    pick(&markers, at.x - dx, at.x + dx, dist)
 }
 
 /// The row of the nearest marker within [`CLICK_RADIUS`] of the pointer, over
@@ -353,5 +375,19 @@ mod tests {
         let x = [mem.bounds().min()[0], mem.bounds().max()[0]];
         assert_eq!(x[0], 0.0);
         assert!((x[1] - b.end_ms).abs() < 1e-6, "{x:?} vs {}", b.end_ms);
+    }
+
+    #[test]
+    fn a_click_skips_markers_hidden_in_the_legend() {
+        let sent = Series::new(vec![[4.0, 0.0]], vec![1]);
+        let lost = Series::new(vec![[0.0, 0.0]], vec![9]);
+        let named = [("sent", &sent), ("lost", &lost)];
+        let at = |p: [f64; 2]| (p[0] - 1.0).abs() + p[1].abs();
+        let pick_with =
+            |hidden: &egui_plot::ItemIdSet| pick(&shown(&named, hidden), -100.0, 100.0, at);
+        // `lost` is nearer (1) than `sent` (3), both within the radius.
+        assert_eq!(pick_with(&Default::default()), Some(9));
+        let hidden: egui_plot::ItemIdSet = [egui_plot::ItemId::new("lost")].into_iter().collect();
+        assert_eq!(pick_with(&hidden), Some(1));
     }
 }
