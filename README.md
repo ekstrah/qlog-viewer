@@ -60,6 +60,11 @@ You can also open files with the Open… button or by dropping them on the windo
 - **Congestion**: one group (one connection) seen from the logging endpoint:
   bytes sent, acked and lost; congestion window, bytes in flight and ssthresh;
   RTT. The three plots share their time axis. Click a marker to see its event.
+  The view opens from 0 to just past the last packet sent, received or acked.
+  Drag with the left button to draw a box and zoom into it, or hold Shift to
+  move the view instead. The scroll wheel, Ctrl/Cmd+wheel and trackpad pinch
+  zoom around the pointer, and a double-click resets. The view stays on the
+  data: you cannot pan or zoom out past it.
   **Export PNG…** and **Export SVG…** save the view as it is on screen; the
   light theme (top bar) suits figures for paper.
 
