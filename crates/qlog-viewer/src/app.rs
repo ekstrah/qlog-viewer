@@ -664,6 +664,9 @@ impl App {
             self.shot = None;
         }
         let Some(rect) = self.view_rect else {
+            if self.export.take().is_some() {
+                self.status = Some("Nothing exported: the congestion view is not shown.".into());
+            }
             return;
         };
         match self.export.take() {
@@ -1014,5 +1017,58 @@ mod tests {
     fn missing_files_are_keyed_by_their_path() {
         let p = Path::new("/no/such/dir/x.qlog");
         assert_eq!(file_key(p), PathBuf::from("/no/such/dir/x.qlog"));
+    }
+
+    #[test]
+    fn an_export_is_cancelled_when_the_congestion_view_is_not_shown() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        let out = std::env::temp_dir().join(format!(
+            "qlog-viewer-{}-export_cancelled.svg",
+            std::process::id()
+        ));
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, vec![fixture]);
+        let start = std::time::Instant::now();
+        while !matches!(app.congestion(&ctx), Some(Derived::Ready(_))) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            app.poll_loaders(&ctx);
+            if matches!(app.files[0].state, FileState::Loaded(_)) && app.selection.is_none() {
+                app.focus(0);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.tab = Tab::Congestion;
+        app.select(Selection {
+            file: 0,
+            trace: 0,
+            group: None,
+        });
+        app.export = Some(Export::Svg(out.clone()));
+        let frame = |app: &mut App| {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                app.view_rect = None;
+                egui::CentralPanel::default().show(ui, |ui| app.central_ui(ui));
+                app.finish_export(ui.ctx());
+            });
+            full.textures_delta.clear();
+        };
+        frame(&mut app);
+        assert_eq!(
+            app.status.as_deref(),
+            Some("Nothing exported: the congestion view is not shown.")
+        );
+        assert!(app.export.is_none());
+        assert!(!out.exists());
+        // A view drawn later must not pick up the cancelled export.
+        app.select(Selection {
+            file: 0,
+            trace: 0,
+            group: Some(0),
+        });
+        frame(&mut app);
+        frame(&mut app);
+        assert!(!out.exists());
+        let _ = std::fs::remove_file(&out);
     }
 }
