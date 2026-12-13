@@ -23,8 +23,11 @@ Known deviation (not detectable from the file): the `reference_time` says
 time since boot. `picoquic_current_time` (`picoquic/quicctx.c`) reads
 `CLOCK_MONOTONIC` on Linux and macOS, and `qlog_fns_get_iso_time`
 (`loglib/qlog_fns.c`) formats that value as if it were Unix time.
-main-schema-15 §7.1 says a monotonic clock MUST use `clock_type`
-`"monotonic"` with epoch `"unknown"`. Relative event times are correct;
+main-schema-15 §7.1 says `"system"` represents a clock that uses system
+time, whose epoch SHOULD be an RFC 3339 date-time, and that `"monotonic"`
+represents a clock that never goes backwards (its epoch MUST be
+`"unknown"`). picoquic's clock is the second kind but is labelled as the
+first. Relative event times are correct;
 absolute times from these files are not.
 
 Known deviation (warned by the loader): the server files log a few events
