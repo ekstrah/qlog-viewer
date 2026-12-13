@@ -42,6 +42,8 @@ pub enum WarningKind {
     TooManyNames,
     /// An event has its own value for a field that common_fields also sets, and the two differ; the event's value is used.
     CommonFieldOverride,
+    /// `traces` is present but `[]`.
+    TracesEmpty,
 }
 
 impl WarningKind {
@@ -74,6 +76,7 @@ impl WarningKind {
             Self::CommonFieldOverride => {
                 "an event's value differs from common_fields; the event's value is used"
             }
+            Self::TracesEmpty => "traces is an empty array",
         }
     }
 
@@ -96,6 +99,7 @@ impl WarningKind {
             | Self::NotTimeOrdered => "main-schema-15 §7.1",
             Self::TooManyNames => "viewer limit (u16 name ids)",
             Self::CommonFieldOverride => "main-schema-15 §7.5; multipath-00 §6",
+            Self::TracesEmpty => "main-schema-15 §4, Figure 3",
         }
     }
 }
@@ -182,6 +186,7 @@ mod tests {
             NotTimeOrdered,
             TooManyNames,
             CommonFieldOverride,
+            TracesEmpty,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());

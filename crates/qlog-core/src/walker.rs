@@ -161,9 +161,13 @@ impl<'a> Walker<'a, '_> {
                 .add(WarningKind::MalformedTraces, Some(at));
             return Ok(());
         }
+        let at = self.pos as u64;
         self.pos += 1;
         if self.peek() == Some(b']') {
+            // main-schema-15 §4, Figure 3: `? traces: [+ Trace / TraceError]`.
+            // The field may be absent, but when present it has an entry.
             self.pos += 1;
+            root.parsed.warnings.add(WarningKind::TracesEmpty, Some(at));
             return Ok(());
         }
         loop {
@@ -377,13 +381,17 @@ mod tests {
     }
 
     #[test]
-    fn traces_is_optional_and_may_be_empty() {
-        assert!(parsed(&format!("{{{HEADER}}}")).traces.is_empty());
-        assert!(
-            parsed(&format!(r#"{{{HEADER}, "traces": []}}"#))
-                .traces
-                .is_empty()
-        );
+    fn traces_is_optional_but_not_empty() {
+        let p = parsed(&format!("{{{HEADER}}}"));
+        assert!(p.traces.is_empty() && p.warnings.is_empty());
+        // main-schema-15 §4, Figure 3: `? traces: [+ Trace / TraceError]`.
+        let s = format!(r#"{{{HEADER}, "traces": []}}"#);
+        let p = parsed(&s);
+        assert!(p.traces.is_empty() && !p.truncated);
+        assert_eq!(p.warnings.count(WarningKind::TracesEmpty), 1);
+        assert_eq!(p.warnings.total(), 1);
+        let (_, e) = p.warnings.iter().next().unwrap();
+        assert_eq!(e.offsets, vec![s.find('[').unwrap() as u64]);
     }
 
     #[test]
@@ -442,9 +450,9 @@ mod tests {
     #[test]
     fn bom_whitespace_and_crlf_are_accepted() {
         let p = parsed(&format!(
-            "\u{feff} \r\n{{{HEADER},\r\n \"traces\": []}}\r\n"
+            "\u{feff} \r\n{{{HEADER},\r\n \"title\": \"t\"}}\r\n"
         ));
-        assert!(p.traces.is_empty() && !p.truncated);
+        assert!(p.warnings.is_empty() && !p.truncated);
     }
 
     #[test]
@@ -549,7 +557,7 @@ mod tests {
 
     #[test]
     fn progress_reaches_the_end() {
-        let s = format!(r#"{{{HEADER}, "traces": []}}"#);
+        let s = format!(r#"{{{HEADER}, "traces": [{{{SCHEMAS}, "events": []}}]}}"#);
         let progress = AtomicU64::new(0);
         walk(s.as_bytes(), 0, &progress).unwrap();
         assert_eq!(progress.load(Ordering::Relaxed), s.len() as u64);
