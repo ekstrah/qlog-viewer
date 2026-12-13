@@ -53,7 +53,8 @@ pub struct CongestionData {
     /// `packet_lost` events that could not be placed: no `header`, no
     /// `packet_number`, or no matching `packet_sent` (spec §6.3).
     pub unplaced_losses: u64,
-    /// The time of the group's last event: step lines and the last band end here.
+    /// The time of the group's last packet sent, received or acked, or of its
+    /// last event if it has none: step lines and the last band end here.
     pub end_ms: f64,
     /// Warnings found while deriving (spec §9.2), shown as "[congestion]".
     pub warnings: Warnings,
@@ -293,15 +294,22 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
     let kinds: Vec<Option<Kind>> = ix.names.iter().map(|n| kind_of(n)).collect();
     let mut rows: HashMap<Kind, Vec<u32>> = HashMap::new();
     let mut last = None;
+    let mut last_packet = None;
     for row in 0..ix.len() {
         if ix.group[row] != group {
             continue;
         }
         last = Some(row);
         if let Some(k) = kinds.get(ix.name[row] as usize).copied().flatten() {
+            if matches!(k, Kind::Sent | Kind::Received | Kind::Acked) {
+                last_packet = Some(row);
+            }
             rows.entry(k).or_default().push(row as u32);
         }
     }
+    // The view ends at the last packet, as in qvis (spec §6.3); a group
+    // without packets ends at its last event.
+    let last = last_packet.or(last);
     let rows_of = |k: Kind| rows.get(&k).map_or(&[][..], Vec::as_slice);
     let x_of = |row: u32| ix.time_ms[row as usize] - base;
     let offset_of = |row: u32| Some(ix.offset[row as usize]);
@@ -524,7 +532,8 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
     each::<State>(file, trace, rows_of(Kind::State), |row, p| match p {
         Parsed::Ok(s) => states.push(StateBand {
             start_ms: x_of(row),
-            end_ms: d.end_ms,
+            // A state change after the last packet gets an empty band.
+            end_ms: d.end_ms.max(x_of(row)),
             state: s.new,
             row,
         }),
@@ -841,5 +850,29 @@ mod tests {
         assert_eq!(d.end_ms, 4.0);
         let empty = derive(&f, t, 0);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn the_view_ends_at_the_last_packet_not_at_a_later_log_line() {
+        let f = file(&[
+            r#"{"time": 0, "name": "quic:congestion_state_updated", "data": {"new": "slow_start"}}"#,
+            r#"{"time": 1, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 1000}}"#,
+            &sent(3.0, "1RTT", 0, 10),
+            &recv_ack(5.0, "1RTT", "[[0]]"),
+            r#"{"time": 40, "name": "loglevel:info", "data": {}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.end_ms, 5.0);
+        assert_eq!(d.cwnd.pts.last(), Some(&[5.0, 1000.0]));
+        assert_eq!(d.states.last().map(|b| b.end_ms), Some(5.0));
+    }
+
+    #[test]
+    fn a_group_without_packets_ends_at_its_last_event() {
+        let f = file(&[
+            r#"{"time": 0, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 1}}"#,
+            r#"{"time": 9, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 2}}"#,
+        ]);
+        assert_eq!(derive0(&f).end_ms, 9.0);
     }
 }

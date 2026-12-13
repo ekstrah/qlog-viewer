@@ -452,14 +452,14 @@ fn edge_congestion_view() {
             [5.0, 12000.0],
             [14.0, 12000.0],
             [14.0, 6000.0],
-            [20.0, 6000.0]
+            [14.0, 6000.0]
         ]
     );
     assert_eq!(
         d.ssthresh.pts,
-        vec![[5.0, u64::MAX as f64], [20.0, u64::MAX as f64]]
+        vec![[5.0, u64::MAX as f64], [12.0, u64::MAX as f64]]
     );
-    assert_eq!(d.rtt_variance.pts, vec![[5.0, 2.5], [20.0, 2.5]]);
+    assert_eq!(d.rtt_variance.pts, vec![[5.0, 2.5], [12.0, 2.5]]);
     let states: Vec<(f64, f64, &str)> = d
         .states
         .iter()
@@ -467,6 +467,6 @@ fn edge_congestion_view() {
         .collect();
     assert_eq!(
         states,
-        vec![(6.0, 14.0, "slow_start"), (14.0, 20.0, "recovery")]
+        vec![(6.0, 14.0, "slow_start"), (14.0, 14.0, "recovery")]
     );
 }

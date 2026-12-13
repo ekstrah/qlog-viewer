@@ -157,7 +157,7 @@ fn congestion_view_of_the_picoquic_runs() {
             cwnd_updates: 4,
             cwnd_last: 17911.0,
             smoothed_rtt_updates: 4,
-            end_ms: 9.202,
+            end_ms: 9.16,
             states: vec![],
         },
         Expect {
@@ -170,7 +170,7 @@ fn congestion_view_of_the_picoquic_runs() {
             cwnd_updates: 16,
             cwnd_last: 222556.0,
             smoothed_rtt_updates: 15,
-            end_ms: 40.636,
+            end_ms: 7.56,
             states: vec![],
         },
         Expect {
@@ -184,7 +184,7 @@ fn congestion_view_of_the_picoquic_runs() {
             cwnd_updates: 4,
             cwnd_last: 18446.0,
             smoothed_rtt_updates: 4,
-            end_ms: 9.221,
+            end_ms: 9.174,
             states: vec![],
         },
         Expect {
@@ -197,7 +197,7 @@ fn congestion_view_of_the_picoquic_runs() {
             cwnd_updates: 16,
             cwnd_last: 222895.0,
             smoothed_rtt_updates: 15,
-            end_ms: 40.861,
+            end_ms: 7.787,
             states: vec!["65539", "66307"],
         },
     ];
