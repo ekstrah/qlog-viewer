@@ -1,6 +1,7 @@
 //! qlog-core: loading and indexing qlog files written to the current IETF
 //! qlog drafts. No GUI dependencies.
 
+pub mod congestion;
 pub mod detail;
 pub mod file;
 pub mod filter;

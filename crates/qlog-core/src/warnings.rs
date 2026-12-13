@@ -48,6 +48,16 @@ pub enum WarningKind {
     TrailingData,
     /// The JSON is invalid where reading stopped; the rest of the file is not read.
     InvalidJson,
+    /// A `packet_sent` or `packet_received` without its required `header`.
+    PacketHeaderMissing,
+    /// An event's `data` does not match the draft's definition; a view skipped it.
+    MalformedEventData,
+    /// An AckRange whose first number is above its second; ignored.
+    InvertedAckRange,
+    /// A `packet_lost` trigger that the draft does not define.
+    LossTrigger,
+    /// A `packet_sent` without a RawInfo length; the data plot counts packets.
+    NoRawLength,
 }
 
 impl WarningKind {
@@ -85,6 +95,17 @@ impl WarningKind {
             Self::InvalidJson => {
                 "invalid JSON here; reading stopped, the rest of the file is not read"
             }
+            Self::PacketHeaderMissing => {
+                "packet_sent or packet_received has no header; skipped by the view"
+            }
+            Self::MalformedEventData => {
+                "event data does not match the draft's definition; skipped by the view"
+            }
+            Self::InvertedAckRange => "an ACK range is inverted (first > last); ignored",
+            Self::LossTrigger => "packet_lost trigger is not a draft value",
+            Self::NoRawLength => {
+                "packet_sent has no raw length; the data plot counts packets, not bytes"
+            }
         }
     }
 
@@ -109,6 +130,11 @@ impl WarningKind {
             Self::CommonFieldOverride => "main-schema-15 §7.5; multipath-00 §6",
             Self::TracesEmpty => "main-schema-15 §4, Figure 3",
             Self::TrailingData | Self::InvalidJson => "RFC 8259 §2; main-schema-15 §11.1",
+            Self::PacketHeaderMissing => "quic-events-14 §5.5, §5.6",
+            Self::MalformedEventData => "spec §5.8; the event's quic-events-14 definition",
+            Self::InvertedAckRange => "quic-events-14 §8.13.3",
+            Self::LossTrigger => "quic-events-14 §7.4",
+            Self::NoRawLength => "spec §6.3; main-schema-15 §10",
         }
     }
 }
@@ -198,6 +224,11 @@ mod tests {
             TracesEmpty,
             TrailingData,
             InvalidJson,
+            PacketHeaderMissing,
+            MalformedEventData,
+            InvertedAckRange,
+            LossTrigger,
+            NoRawLength,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());
