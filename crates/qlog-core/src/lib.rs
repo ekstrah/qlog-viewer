@@ -3,6 +3,7 @@
 
 pub mod detail;
 pub mod file;
+pub mod filter;
 pub mod head;
 pub mod index;
 pub mod num;
