@@ -43,3 +43,7 @@ Install the headers that winit and wgpu need:
 sudo apt-get install libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
   libxkbcommon-dev libwayland-dev libx11-dev
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

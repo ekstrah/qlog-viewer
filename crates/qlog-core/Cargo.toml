@@ -2,6 +2,7 @@
 name = "qlog-core"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 jiff = "1.1.1"

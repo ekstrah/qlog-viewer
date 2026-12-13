@@ -2,6 +2,7 @@
 name = "qlog-viewer"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 qlog-core = { path = "../qlog-core" }
