@@ -7,12 +7,34 @@ use serde_json::Value;
 
 use crate::num::Uint64;
 
-/// The event's JSON, pretty-printed, keys in logged order.
+/// The most text the detail panel shows for one event. An event can be
+/// megabytes long (a large `raw.data`), and the panel lays out all of its
+/// text every frame.
+pub const DETAIL_CAP: usize = 64 * 1024;
+
+/// The event's JSON, pretty-printed, keys in logged order, cut to
+/// [`DETAIL_CAP`] bytes with a note saying so.
 pub fn pretty(event: &[u8]) -> String {
-    match serde_json::from_slice::<Value>(event) {
+    let text = match serde_json::from_slice::<Value>(event) {
         Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_else(|e| e.to_string()),
         Err(e) => format!("(not valid JSON: {e})\n{}", String::from_utf8_lossy(event)),
+    };
+    cap(text, event.len())
+}
+
+/// Cuts `text` to [`DETAIL_CAP`] bytes on a character boundary. `event_len`
+/// is the event's size in the file, for the note.
+fn cap(mut text: String, event_len: usize) -> String {
+    if text.len() <= DETAIL_CAP {
+        return text;
     }
+    text.truncate(text.floor_char_boundary(DETAIL_CAP));
+    let _ = write!(
+        text,
+        "\n… (cut: only the first {} KiB are shown; the event is {event_len} bytes in the file)",
+        DETAIL_CAP / 1024
+    );
+    text
 }
 
 /// A one-line summary for the event list, e.g. `1RTT #1234 · 1252 B · stream×2, ack`.
@@ -191,6 +213,22 @@ mod tests {
         let over = "é".repeat(65);
         let e = format!(r#"{{"data": {{"v": "{over}"}}}}"#);
         assert_eq!(summary("quic:other", e.as_bytes()), format!("v={edge}…"));
+    }
+
+    #[test]
+    fn pretty_is_cut_at_the_cap_on_a_char_boundary() {
+        // 'é' is two bytes, so an odd cap position falls inside one.
+        let blob = "é".repeat(DETAIL_CAP);
+        let e = format!(r#"{{"time":1,"name":"a","data":{{"blob":"{blob}"}}}}"#);
+        let p = pretty(e.as_bytes());
+        let (shown, note) = p.split_once("\n… (cut").unwrap();
+        assert!(shown.len() <= DETAIL_CAP && shown.len() > DETAIL_CAP - 4);
+        assert!(note.contains(&format!("the event is {} bytes", e.len())));
+        // Under the cap nothing changes.
+        assert!(!pretty(br#"{"time":1}"#).contains("cut"));
+        // Invalid JSON is capped too.
+        let bad = format!("{{oops{}", "x".repeat(2 * DETAIL_CAP));
+        assert!(pretty(bad.as_bytes()).len() < DETAIL_CAP + 200);
     }
 
     #[test]
