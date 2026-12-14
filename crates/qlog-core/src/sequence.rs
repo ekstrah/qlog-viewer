@@ -716,6 +716,7 @@ pub fn align(
     theta_epoch: Option<f64>,
     warnings: &mut Warnings,
 ) -> Alignment {
+    let theta_epoch = theta_epoch.filter(|e| e.is_finite());
     let mut bound =
         |pairs: &[(f64, f64)], diff: fn(f64, f64) -> f64, tighter: fn(f64, f64) -> f64| {
             let mut out: Option<f64> = None;
@@ -947,6 +948,22 @@ mod tests {
         let a = align(&[], &down, Some(7.0), &mut w);
         assert_eq!((a.method, a.theta), (Method::EpochOneDirection, 7.0));
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn a_non_finite_epoch_is_ignored() {
+        let (up, _) = pairs(7.0, &[0.5, 0.25], &[0.75]);
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut w = Warnings::default();
+            let a = align(&up, &[], Some(bad), &mut w);
+            assert!(a.theta.is_finite(), "{a:?}");
+            assert_eq!((a.method, a.theta), (Method::Bound, 7.25));
+            assert!(w.is_empty(), "{w:?}");
+            let a = align(&[], &[], Some(bad), &mut w);
+            assert!(a.theta.is_finite(), "{a:?}");
+            assert_eq!((a.method, a.theta), (Method::NoMatches, 0.0));
+            assert_eq!(w.count(WarningKind::ClockNoMatches), 1);
+        }
     }
 
     #[test]
