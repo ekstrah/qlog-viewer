@@ -70,7 +70,54 @@ fn every_draft_example_loads_cleanly() {
         }
         n += 1;
     }
-    assert_eq!(n, 16);
+    assert_eq!(n, 17);
+}
+
+/// main-schema-15 §11.4, Figure 42: a hexstring and its length, either or both.
+/// The figure names the pair `content_length` and `content`; RawInfo's are
+/// `length` and `data`, which the lengths below are derived from.
+#[test]
+fn main15_truncated_hexstrings_give_their_lengths() {
+    use qlog_core::quic::{RawInfo, hex_len};
+    let f = open("draft/main15-truncated-hex.qlog");
+    let t = trace(&f, 0);
+    assert_eq!(t.events.len(), 4);
+    let raw: Vec<(RawInfo, Option<String>)> = (0..4)
+        .map(|row| {
+            let e: serde_json::Value = serde_json::from_slice(f.event_bytes(t, row)).unwrap();
+            let d = &e["data"];
+            let raw = RawInfo {
+                length: d
+                    .get("content_length")
+                    .map(|v| serde_json::from_value(v.clone()).unwrap()),
+                data: d["content"].as_str().map(str::to_owned),
+                ..Default::default()
+            };
+            (raw, d["content"].as_str().map(str::to_owned))
+        })
+        .collect();
+    // Both present (redundant), only the value, only the length, and a
+    // value cut to its first three bytes: the length says 5 in all four.
+    assert_eq!(
+        raw.iter().map(|(r, _)| r.length()).collect::<Vec<_>>(),
+        vec![Some(5); 4]
+    );
+    // The bytes actually present: 5, 5, none, 3.
+    assert_eq!(
+        raw.iter()
+            .map(|(_, c)| c.as_deref().and_then(hex_len))
+            .collect::<Vec<_>>(),
+        vec![Some(5), Some(5), None, Some(3)]
+    );
+    // Without a length, the value's own is used (the second object).
+    assert_eq!(
+        RawInfo {
+            data: raw[1].0.data.clone(),
+            ..Default::default()
+        }
+        .length(),
+        Some(5)
+    );
 }
 
 #[test]
