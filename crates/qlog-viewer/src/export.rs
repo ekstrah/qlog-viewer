@@ -13,6 +13,13 @@ use egui::{Color32, ColorImage, FontFamily, Pos2, Rect};
 /// clip rect shares a `<clipPath>` (spec §8).
 pub fn svg(shapes: &[ClippedShape], view: Rect) -> String {
     let mut out = String::new();
+    // No view to export (not finite, or no area): a valid empty SVG.
+    if !(finite_rect(view) && view.width() > 0.0 && view.height() > 0.0) {
+        out.push_str(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"0\" height=\"0\" viewBox=\"0 0 0 0\">\n</svg>\n",
+        );
+        return out;
+    }
     let _ = writeln!(
         out,
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.2}" height="{h:.2}" viewBox="{x:.2} {y:.2} {w:.2} {h:.2}">"#,
@@ -763,5 +770,26 @@ mod tests {
         )));
         assert_clean(&r);
         assert!(r.contains(r#"width="0.00" height="0.00""#), "{r}");
+    }
+
+    #[test]
+    fn a_view_that_is_not_a_rect_gives_an_empty_valid_svg() {
+        let shapes = [clipped(Shape::Circle(CircleShape::filled(
+            pos2(1.0, 1.0),
+            1.0,
+            Color32::RED,
+        )))];
+        for view in [
+            Rect::NOTHING,
+            Rect::from_min_max(pos2(10.0, 10.0), pos2(4.0, 2.0)),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(f32::NAN, 5.0)),
+            Rect::from_min_size(Pos2::ZERO, vec2(0.0, 5.0)),
+        ] {
+            let s = svg(&shapes, view);
+            assert_clean(&s);
+            assert!(s.contains(r#"width="0" height="0""#), "{s}");
+            assert!(!s.contains("<circle"), "{s}");
+            assert!(s.ends_with("</svg>\n"));
+        }
     }
 }
