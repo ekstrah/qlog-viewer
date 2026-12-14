@@ -86,6 +86,12 @@ pub enum WarningKind {
     PacketLengths,
     /// A CRYPTO frame without `raw.length`; it is not drawn.
     CryptoNoLength,
+    /// A `frames_created` or `frames_parsed` whose `packet_numbers` and
+    /// `frames` differ in length; its frames are attached to no packet.
+    FramesPacketNumbers,
+    /// A frame whose packet number matches no packet event without
+    /// `frames`; it is attached to no packet.
+    FramesUnattached,
 }
 
 impl WarningKind {
@@ -160,6 +166,12 @@ impl WarningKind {
                 "raw.length is less than raw.payload_length plus the 16-byte tag; no segments shown"
             }
             Self::CryptoNoLength => "CRYPTO frame has no raw.length; not drawn",
+            Self::FramesPacketNumbers => {
+                "frames and packet_numbers differ in length; the frames are not attached to packets"
+            }
+            Self::FramesUnattached => {
+                "a frame's packet number matches no packet event without frames; not attached"
+            }
         }
     }
 
@@ -203,6 +215,8 @@ impl WarningKind {
             Self::PacketNumberSize => "quic-events-14 §8.8; RFC 9000 §17.1",
             Self::PacketLengths => "quic-events-14 §1.2",
             Self::CryptoNoLength => "quic-events-14 §8.13.7",
+            Self::FramesPacketNumbers => "quic-events-14 §5.14",
+            Self::FramesUnattached => "spec §5.8; quic-events-14 §5.14",
         }
     }
 }
@@ -309,6 +323,8 @@ mod tests {
             PacketNumberSize,
             PacketLengths,
             CryptoNoLength,
+            FramesPacketNumbers,
+            FramesUnattached,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());

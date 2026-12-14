@@ -1,7 +1,7 @@
 //! The wire image of one direction of one (trace, group) (spec §5.8, §5.9):
 //! packets with their lengths and segments, and the frames inside them with
-//! their sizes. The Streams and Packets views (spec §6.5, §6.6) are built
-//! from it.
+//! their sizes, including frames logged outside packet events. The Streams
+//! and Packets views (spec §6.5, §6.6) are built from it.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -13,7 +13,7 @@ use crate::LoadedFile;
 use crate::congestion::{Decoded, Header, Parsed, each};
 use crate::filter;
 use crate::num::Uint64;
-use crate::quic::{RawInfo, present};
+use crate::quic::{PacketNumberSpace, RawInfo, present};
 use crate::trace::Trace;
 use crate::warnings::{WarningKind, Warnings};
 
@@ -34,6 +34,15 @@ impl Direction {
         match self {
             Direction::Sent => "quic:packet_sent",
             Direction::Received => "quic:packet_received",
+        }
+    }
+
+    /// `quic:frames_created` (quic-events-14 §5.14.1) or
+    /// `quic:frames_parsed` (§5.14.2).
+    pub fn frames_event(self) -> &'static str {
+        match self {
+            Direction::Sent => "quic:frames_created",
+            Direction::Received => "quic:frames_parsed",
         }
     }
 
@@ -244,6 +253,17 @@ pub struct Wire {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Packet,
+    Frames,
+}
+
+fn kind_of(name: &str, direction: Direction) -> Option<Kind> {
+    if name == direction.packet_event() {
+        Some(Kind::Packet)
+    } else if name == direction.frames_event() {
+        Some(Kind::Frames)
+    } else {
+        None
+    }
 }
 
 /// A type field's value: one the draft defines, or an extension's name.
@@ -387,6 +407,72 @@ impl Decoded for PacketData {
     }
 }
 
+/// QUICFramesCreated (quic-events-14 §5.14.1, Figure 23) and
+/// QUICFramesParsed (§5.14.2, Figure 24).
+#[derive(Deserialize)]
+struct FramesData {
+    frames: Vec<FrameElem>,
+    #[serde(default, deserialize_with = "present")]
+    packet_numbers: Option<Vec<Uint64>>,
+    /// Set when the event was decoded lossily (see `congestion::each`).
+    #[serde(skip)]
+    lossy: bool,
+}
+
+impl Decoded for FramesData {
+    fn decoded_lossily(&mut self) {
+        self.lossy = true;
+    }
+}
+
+/// Packets in time order: (time, index into `Wire::packets`).
+type ByTime = Vec<(f64, u32)>;
+
+/// The packets a frames event can attach to.
+#[derive(Default)]
+struct Candidates {
+    /// By packet number.
+    by_number: HashMap<u64, ByTime>,
+    /// By packet number and `path_id`, for the packets that have one.
+    by_path: HashMap<(u64, u32), ByTime>,
+}
+
+impl Candidates {
+    fn add(&mut self, number: u64, path_id: Option<u32>, t: f64, packet: u32) {
+        self.by_number.entry(number).or_default().push((t, packet));
+        if let Some(path) = path_id {
+            self.by_path
+                .entry((number, path))
+                .or_default()
+                .push((t, packet));
+        }
+    }
+
+    /// The packet numbered `number` nearest to `t`, earlier or later; on a
+    /// tie, the earlier one (spec §5.8). With `path_id`, only packets on
+    /// that path.
+    fn nearest(&self, number: u64, path_id: Option<u32>, t: f64) -> Option<u32> {
+        let list = match path_id {
+            Some(path) => self.by_path.get(&(number, path))?,
+            None => self.by_number.get(&number)?,
+        };
+        let first_at = |time: f64| list.partition_point(|&(c, _)| c < time);
+        let i = first_at(t);
+        let later = list.get(i);
+        // The first of the latest packets before `t`.
+        let earlier = i
+            .checked_sub(1)
+            .and_then(|j| list.get(j))
+            .and_then(|&(c, _)| list.get(first_at(c)));
+        let best = match (earlier, later) {
+            (Some(e), Some(l)) if t - e.0 <= l.0 - t => e,
+            (_, Some(l)) => l,
+            (e, None) => e?,
+        };
+        Some(best.1)
+    }
+}
+
 /// Extension type names, each stored once.
 #[derive(Default)]
 struct Extensions {
@@ -445,18 +531,14 @@ fn split(t: PacketType, raw: &RawInfo, w: &mut Warnings, at: Option<u64>) -> Opt
 pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction) -> Wire {
     let ix = &trace.events;
     let base = filter::group_start(ix, Some(group)).unwrap_or(0.0);
-    let kinds: Vec<Option<Kind>> = ix
-        .names
-        .iter()
-        .map(|n| (n == direction.packet_event()).then_some(Kind::Packet))
-        .collect();
-    let mut rows: Vec<u32> = Vec::new();
+    let kinds: Vec<Option<Kind>> = ix.names.iter().map(|n| kind_of(n, direction)).collect();
+    let mut rows: [Vec<u32>; 2] = Default::default();
     let mut wire = Wire::default();
     for row in 0..ix.len() {
         if ix.group[row] != group {
             continue;
         }
-        let Some(Kind::Packet) = kinds.get(ix.name[row] as usize).copied().flatten() else {
+        let Some(kind) = kinds.get(ix.name[row] as usize).copied().flatten() else {
             continue;
         };
         // Two finite times far apart (-1e308, 1e308) differ by infinity.
@@ -465,15 +547,18 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
                 .add(WarningKind::RelativeTimeOverflow, Some(ix.offset[row]));
             continue;
         }
-        rows.push(row as u32);
+        rows[kind as usize].push(row as u32);
     }
     let offset_of = |row: u32| Some(ix.offset[row as usize]);
+    let t_of = |row: u32| ix.time_ms[row as usize] - base;
     let w = &mut wire.warnings;
     let mut ext = Extensions::default();
     // (packet, event row, frame), in packet order.
     let mut pending: Vec<(u32, u32, Frame)> = Vec::new();
+    let mut candidates = Candidates::default();
     let packets = &mut wire.packets;
-    each::<PacketData>(file, trace, &rows, true, |row, p| match p {
+    let packet_rows = &rows[Kind::Packet as usize];
+    each::<PacketData>(file, trace, packet_rows, true, |row, p| match p {
         Parsed::Ok(d) => {
             let Some(h) = d.header else {
                 w.add(WarningKind::PacketHeaderMissing, offset_of(row));
@@ -484,6 +569,9 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
                 w.add(WarningKind::MalformedEventData, offset_of(row));
                 return;
             }
+            // Only a packet with a packet number space (quic-events-14 §8.7)
+            // holds frames.
+            let space = PacketNumberSpace::of_packet_type(&h.packet_type);
             let packet_type = match PACKET_TYPES.iter().find(|(n, _)| *n == h.packet_type) {
                 Some(&(_, t)) => t,
                 None => PacketType::Extension(ext.id(h.packet_type)),
@@ -494,6 +582,12 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
                 w.add(WarningKind::PacketNoLength, offset_of(row));
             }
             let i = packets.len() as u32;
+            let path_id = ix.path_id(row as usize);
+            // A packet event without `frames` takes the frames of frames
+            // events (spec §5.8).
+            if let (None, Some(_), Some(pn)) = (&d.frames, space, h.packet_number) {
+                candidates.add(pn.0, path_id, t_of(row), i);
+            }
             for FrameElem(f) in d.frames.into_iter().flatten() {
                 match f {
                     Some(f) if !(d.lossy && f.replaced) => pending.push((i, row, f)),
@@ -502,10 +596,10 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
             }
             packets.push(WirePacket {
                 row,
-                t: ix.time_ms[row as usize] - base,
+                t: t_of(row),
                 packet_type,
                 number: h.packet_number.map(|n| n.0),
-                path_id: ix.path_id(row as usize),
+                path_id,
                 length,
                 split: split(packet_type, &raw, w, offset_of(row)),
                 frames: 0..0,
@@ -515,8 +609,41 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
         Parsed::Malformed => w.add(WarningKind::MalformedEventData, offset_of(row)),
     });
 
+    // Frames logged outside packet events go to packets by `packet_numbers`
+    // (spec §5.8, quic-events-14 §5.14). Without it they belong to no packet.
+    let frames_rows = &rows[Kind::Frames as usize];
+    each::<FramesData>(file, trace, frames_rows, true, |row, p| match p {
+        Parsed::Ok(d) => {
+            let Some(numbers) = d.packet_numbers else {
+                return;
+            };
+            // "If the packet_numbers field is logged, every frame MUST have a
+            // corresponding packet number at the same index."
+            if numbers.len() != d.frames.len() {
+                w.add(WarningKind::FramesPacketNumbers, offset_of(row));
+                return;
+            }
+            let path_id = ix.path_id(row as usize);
+            for (pn, FrameElem(f)) in numbers.into_iter().zip(d.frames) {
+                let f = match f {
+                    Some(f) if !(d.lossy && f.replaced) => f,
+                    _ => {
+                        w.add(WarningKind::MalformedEventData, offset_of(row));
+                        continue;
+                    }
+                };
+                match candidates.nearest(pn.0, path_id, t_of(row)) {
+                    Some(packet) => pending.push((packet, row, f)),
+                    None => w.add(WarningKind::FramesUnattached, offset_of(row)),
+                }
+            }
+        }
+        Parsed::NoData => {}
+        Parsed::Malformed => w.add(WarningKind::MalformedEventData, offset_of(row)),
+    });
+
     // Lay the frames out packet by packet; frames of one packet keep their
-    // logged order.
+    // logged order, and attached frames their events' row order.
     pending.sort_by_key(|&(packet, _, _)| packet);
     let mut owner: Vec<u32> = Vec::with_capacity(pending.len());
     for (packet, row, f) in pending {
@@ -934,5 +1061,235 @@ mod tests {
         let w = wire(&f, Direction::Sent);
         assert!(w.warnings.is_empty());
         assert_eq!(w.frames[0].frame_type.name(&w.extensions), "x:\u{FFFD}");
+    }
+
+    /// A packet event at time `t`: its type and number, and `rest`.
+    fn packet(t: f64, name: &str, ty: &str, pn: u64, rest: &str) -> String {
+        ev(
+            t,
+            name,
+            &format!(
+                r#"{{"header": {{"packet_type": "{ty}", "packet_number": {pn}}}, "raw": {{"length": 100}}{rest}}}"#
+            ),
+        )
+    }
+
+    /// The (packet number, frame type, event row) of each attached frame.
+    fn attached(w: &Wire) -> Vec<(Option<u64>, &str, u32)> {
+        w.packets
+            .iter()
+            .flat_map(|p| {
+                w.frames[p.frames.start as usize..p.frames.end as usize]
+                    .iter()
+                    .map(|f| (p.number, f.frame_type.name(&w.extensions), f.row))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn frames_events_attach_by_packet_number_to_packets_without_frames() {
+        // quic-events-14 §5.14: the draft's example, four STREAM frames
+        // received over two packets.
+        let f = file(&[
+            &packet(1.0, "quic:packet_received", "1RTT", 1, ""),
+            &packet(1.0, "quic:packet_received", "1RTT", 2, ""),
+            &ev(
+                1.5,
+                "quic:frames_parsed",
+                r#"{"frames":[
+                    {"frame_type":"stream","stream_id":0,"offset":0,"raw":{"length":5}},
+                    {"frame_type":"stream","stream_id":0,"offset":5,"raw":{"length":5}},
+                    {"frame_type":"stream","stream_id":1,"offset":0,"raw":{"length":9}},
+                    {"frame_type":"stream","stream_id":1,"offset":9,"raw":{"length":9}}
+                ], "packet_numbers":[1, 1, 2, 2]}"#,
+            ),
+            // The sent direction's frames event is not read for received.
+            &ev(
+                1.6,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ping"}], "packet_numbers": [1]}"#,
+            ),
+        ]);
+        let w = wire(&f, Direction::Received);
+        assert_eq!(
+            attached(&w),
+            vec![
+                (Some(1), "stream", 2),
+                (Some(1), "stream", 2),
+                (Some(2), "stream", 2),
+                (Some(2), "stream", 2)
+            ]
+        );
+        let parts: Vec<_> = w
+            .streams
+            .iter()
+            .map(|s| (s.packet, s.stream_id, s.offset, s.length))
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                (0, 0, 0, Some(5)),
+                (0, 0, 5, Some(5)),
+                (1, 1, 0, Some(9)),
+                (1, 1, 9, Some(9))
+            ]
+        );
+        assert_eq!(
+            (w.packets[0].frames.clone(), w.packets[1].frames.clone()),
+            (0..2, 2..4)
+        );
+        assert!(w.warnings.is_empty(), "{:?}", w.warnings);
+    }
+
+    #[test]
+    fn frames_go_to_the_packet_nearest_in_time_earlier_or_later() {
+        let f = file(&[
+            &packet(1.0, "quic:packet_sent", "initial", 0, ""),
+            // Logged before the packet_sent it ends up in.
+            &ev(
+                9.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ping"}], "packet_numbers": [0]}"#,
+            ),
+            &packet(10.0, "quic:packet_sent", "1RTT", 0, ""),
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ack"}], "packet_numbers": [0]}"#,
+            ),
+            // A tie between #5 at 20 and #5 at 24: the earlier one.
+            &packet(20.0, "quic:packet_sent", "handshake", 5, ""),
+            &ev(
+                22.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "crypto", "offset": 0, "raw": {"length": 1}}], "packet_numbers": [5]}"#,
+            ),
+            &packet(24.0, "quic:packet_sent", "1RTT", 5, ""),
+            // Two events for one packet keep their row order.
+            &ev(
+                23.5,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "max_data"}], "packet_numbers": [5]}"#,
+            ),
+            &ev(
+                23.9,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "padding"}], "packet_numbers": [5]}"#,
+            ),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        let types: Vec<_> = w
+            .packets
+            .iter()
+            .map(|p| {
+                w.frames[p.frames.start as usize..p.frames.end as usize]
+                    .iter()
+                    .map(|f| f.frame_type.name(&w.extensions))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                vec!["ack"],
+                vec!["ping"],
+                vec!["crypto"],
+                vec!["max_data", "padding"]
+            ]
+        );
+        assert!(w.warnings.is_empty(), "{:?}", w.warnings);
+    }
+
+    #[test]
+    fn a_frames_event_with_a_path_id_attaches_on_that_path_only() {
+        let f = file(&[
+            r#"{"time": 1, "name": "quic:packet_sent", "path_id": 1, "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "raw": {"length": 9}}}"#,
+            r#"{"time": 1.9, "name": "quic:packet_sent", "path_id": 0, "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "raw": {"length": 9}}}"#,
+            r#"{"time": 2, "name": "quic:frames_created", "path_id": 1, "data": {"frames": [{"frame_type": "ping"}], "packet_numbers": [0]}}"#,
+            r#"{"time": 2, "name": "quic:frames_created", "data": {"frames": [{"frame_type": "ack"}], "packet_numbers": [0]}}"#,
+            r#"{"time": 2, "name": "quic:frames_created", "path_id": 7, "data": {"frames": [{"frame_type": "ack"}], "packet_numbers": [0]}}"#,
+        ]);
+        let w = wire(&f, Direction::Sent);
+        let by_path: Vec<_> = w
+            .packets
+            .iter()
+            .map(|p| (p.path_id, p.frames.len()))
+            .collect();
+        // Without a path_id, the nearest in time on any path.
+        assert_eq!(by_path, vec![(Some(1), 1), (Some(0), 1)]);
+        assert_eq!(w.frames[0].frame_type, FrameType::Ping);
+        assert_eq!(w.frames[1].frame_type, FrameType::Ack);
+        // No packet 0 on path 7.
+        assert_eq!(w.warnings.count(WarningKind::FramesUnattached), 1);
+        assert_eq!(w.warnings.total(), 1);
+    }
+
+    #[test]
+    fn frames_are_not_attached_without_a_match() {
+        let f = file(&[
+            // frames: [] is logged frames: this packet is not a candidate.
+            &packet(1.0, "quic:packet_sent", "1RTT", 0, r#", "frames": []"#),
+            &packet(
+                1.0,
+                "quic:packet_sent",
+                "1RTT",
+                1,
+                r#", "frames": [{"frame_type": "ping"}]"#,
+            ),
+            &packet(1.0, "quic:packet_sent", "1RTT", 2, ""),
+            &packet(1.0, "quic:packet_sent", "retry", 3, ""),
+            // No packet_numbers: these frames belong to no packet.
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ack"}]}"#,
+            ),
+            // §5.14: "every frame MUST have a corresponding packet number at
+            // the same index".
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ack"}, {"frame_type": "ack"}], "packet_numbers": [2]}"#,
+            ),
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [], "packet_numbers": [2]}"#,
+            ),
+            // No candidate: 0 and 1 have frames, 9 was not sent, and a
+            // Retry has no packet number space (quic-events-14 §8.7), so it
+            // carries no frames.
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ack"}, {"frame_type": "ack"}, {"frame_type": "ack"}], "packet_numbers": [0, 1, 9]}"#,
+            ),
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ping"}], "packet_numbers": [3]}"#,
+            ),
+            // frames is required (Figure 23); null is wrong-typed.
+            &ev(2.0, "quic:frames_created", r#"{"packet_numbers": [2]}"#),
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ping"}], "packet_numbers": null}"#,
+            ),
+            // A bad frame costs only itself.
+            &ev(
+                2.0,
+                "quic:frames_created",
+                r#"{"frames": [5, {"frame_type": "max_data"}], "packet_numbers": [2, 2]}"#,
+            ),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        let counts: Vec<_> = w.packets.iter().map(|p| p.frames.len()).collect();
+        assert_eq!(counts, vec![0, 1, 1, 0]);
+        assert_eq!(w.frames[1].frame_type, FrameType::MaxData);
+        assert_eq!(w.warnings.count(WarningKind::FramesPacketNumbers), 2);
+        assert_eq!(w.warnings.count(WarningKind::FramesUnattached), 4);
+        assert_eq!(w.warnings.count(WarningKind::MalformedEventData), 3);
+        assert_eq!(w.warnings.total(), 9, "{:?}", w.warnings);
     }
 }
