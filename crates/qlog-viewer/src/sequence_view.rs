@@ -14,8 +14,8 @@
 //!   the item under it, and one read of its event for the readout.
 //!
 //! On the development Mac, in release, a lane of 10M packets and 10M ticks
-//! takes about 5 ms for two hovered frames (`a_frame_of_10m_packets_stays_within_budget`);
-//! a merged pair, each lane with 5M sends, 5M receives and 10M ticks, about 10-14 ms for the zoomed-out frame and under 1 ms zoomed in
+//! takes about 4 ms for two hovered frames (`a_frame_of_10m_packets_stays_within_budget`);
+//! a merged pair, each lane with 5M sends, 5M receives and 10M ticks, about 8 ms for the zoomed-out frame and 0.1 ms zoomed in
 //! (`a_frame_of_a_merged_10m_pair_stays_within_budget`).
 
 use std::collections::BTreeSet;
@@ -292,15 +292,35 @@ pub fn nice_step(min: f64) -> f64 {
         .unwrap_or(10.0 * p)
 }
 
+/// The first index at or after `from` where `before` is false, for `before`
+/// true then false over `items` (as `partition_point`). Gallops from `from`
+/// (steps 1, 2, 4, …) and then binary-searches the last step, so a run of
+/// increasing thresholds stays near the previous answer: O(log d) for a
+/// distance d, not O(log n).
+fn gallop<T>(items: &[T], from: usize, before: impl Fn(&T) -> bool) -> usize {
+    let n = items.len();
+    let (mut lo, mut hi, mut step) = (from.min(n), from.min(n), 1usize);
+    while hi < n && before(&items[hi]) {
+        lo = hi + 1;
+        hi = lo.saturating_add(step).min(n);
+        step = step.saturating_mul(2);
+    }
+    lo + items[lo..hi].partition_point(before)
+}
+
 /// The items with `t` in `from..to`, split into `rows` equal rows: the first
-/// item of each row that has one. One binary search per row (spec §7).
+/// item of each row that has one. One galloping search per row, from the
+/// previous one (spec §7).
 pub fn thinned<T>(items: &[T], t: impl Fn(&T) -> f64, from: f64, to: f64, rows: usize) -> Vec<&T> {
     let mut out = Vec::new();
     let step = (to - from) / rows.max(1) as f64;
     let mut next = 0;
     for r in 0..rows.max(1) {
+        if next == items.len() {
+            break;
+        }
         let (lo, hi) = (from + step * r as f64, from + step * (r + 1) as f64);
-        let i = next + items[next..].partition_point(|x| t(x) < lo);
+        let i = gallop(items, next, |x| t(x) < lo);
         match items.get(i) {
             Some(x) if t(x) < hi => {
                 out.push(x);
@@ -606,10 +626,12 @@ fn bars(d: &Diagram, f: &Frame, lane: usize, e: &Endpoint, out: &mut Layout) {
     // last bucket may reach past the bottom; its end is `hi`, which keeps it
     // finite.
     let bounds = |p: &[Packet]| -> Vec<usize> {
+        let mut at = 0;
         (0..=rows)
             .map(|r| {
                 let t = edge(f, r);
-                p.partition_point(|x| d.display(lane, x.t, f.theta) < t)
+                at = gallop(p, at, |x| d.display(lane, x.t, f.theta) < t);
+                at
             })
             .collect()
     };
@@ -1557,6 +1579,120 @@ mod tests {
         assert_eq!(kept.len(), 300);
         assert!(kept.windows(2).all(|w| w[1] - w[0] > 0.03));
         assert!(thinned(&ts, |x| *x, 20.0, 30.0, 300).is_empty());
+    }
+
+    #[test]
+    fn gallop_equals_partition_point_from_any_start() {
+        let lists: Vec<Vec<i32>> = vec![
+            vec![],
+            vec![5],
+            vec![1, 2, 3],
+            vec![7, 8, 9],
+            vec![1, 1, 2, 2, 2, 3, 3],
+            (0..1000).map(|i| i / 3).collect(),
+        ];
+        for items in &lists {
+            for cut in [-1, 0, 1, 2, 5, 50, 300, 400] {
+                for from in 0..=items.len() {
+                    let want = from + items[from..].partition_point(|&x| x < cut);
+                    assert_eq!(gallop(items, from, |&x| x < cut), want, "from {from}");
+                }
+                let n = items.len();
+                assert_eq!(gallop(items, n + 5, |&x| x < cut), n);
+                assert_eq!(gallop(items, usize::MAX, |&x| x < cut), n);
+            }
+        }
+    }
+
+    #[test]
+    fn thinned_matches_a_plain_binary_search_per_row() {
+        fn old<T>(items: &[T], t: impl Fn(&T) -> f64, from: f64, to: f64, rows: usize) -> Vec<&T> {
+            let mut out = Vec::new();
+            let step = (to - from) / rows.max(1) as f64;
+            let mut next = 0;
+            for r in 0..rows.max(1) {
+                let (lo, hi) = (from + step * r as f64, from + step * (r + 1) as f64);
+                let i = next + items[next..].partition_point(|x| t(x) < lo);
+                match items.get(i) {
+                    Some(x) if t(x) < hi => {
+                        out.push(x);
+                        next = i + 1;
+                    }
+                    _ => next = i,
+                }
+            }
+            out
+        }
+        let none: Vec<f64> = vec![];
+        assert!(thinned(&none, |x| *x, 0.0, 10.0, 300).is_empty());
+        let dense: Vec<f64> = (0..5000).map(|i| f64::from(i) * 0.002).collect();
+        let sparse = vec![0.0, 0.5, 0.5, 3.0, 9.99, 10.0, 12.0];
+        // A missing index gives a NaN tick time, which ends the search.
+        let nan = vec![0.0, 1.0, f64::NAN, 5.0];
+        for ts in [&dense, &sparse, &nan] {
+            for (from, to, rows) in [
+                (0.0, 10.0, 300),
+                (2.0, 4.0, 7),
+                (-5.0, 20.0, 1),
+                (3.0, 3.0, 0),
+            ] {
+                let got: Vec<*const f64> = thinned(ts, |x| *x, from, to, rows)
+                    .into_iter()
+                    .map(|x| x as *const f64)
+                    .collect();
+                let want: Vec<*const f64> = old(ts, |x| *x, from, to, rows)
+                    .into_iter()
+                    .map(|x| x as *const f64)
+                    .collect();
+                assert_eq!(got, want, "{from}..{to} in {rows}");
+            }
+        }
+    }
+
+    #[test]
+    fn density_bars_count_each_bucket() {
+        let e = Endpoint {
+            start: 0.0,
+            end: 10.0,
+            sent: (0..1000)
+                .filter(|i| i % 7 != 0)
+                .map(|i| p(f64::from(i) * 0.01, i, u64::from(i)))
+                .collect(),
+            ..Default::default()
+        };
+        let sent = e.sent.clone();
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        let mut s = ViewState::default();
+        let ticks = s.ticks(&d, &on(&[])).clone();
+        let f = frame(0.0, 10.0);
+        let l = layout(&d, &f, &ticks, &mut label);
+        assert!(l.dense);
+        let rows = (f.rect.height() / BUCKET).ceil() as usize;
+        let counts: Vec<usize> = (0..rows)
+            .map(|r| {
+                let (a, b) = (edge(&f, r), edge(&f, r + 1));
+                sent.iter().filter(|x| x.t >= a && x.t < b).count()
+            })
+            .collect();
+        let max = *counts.iter().max().unwrap() as f32;
+        let full = (f.x(1) - f.x(0)).abs() * 0.4;
+        let widths: Vec<f32> = l
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Rect(r) => Some(r.rect.width()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(widths.len(), counts.iter().filter(|&&c| c > 0).count());
+        let want: Vec<f32> = counts
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| full * c as f32 / max)
+            .collect();
+        for (w, x) in widths.iter().zip(&want) {
+            assert!((w - x).abs() < 1e-3, "{w} vs {x}");
+        }
     }
 
     #[test]
