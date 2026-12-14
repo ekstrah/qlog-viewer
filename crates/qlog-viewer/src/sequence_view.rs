@@ -12,6 +12,9 @@
 //! - at most 2·H / row height label parses;
 //! - with the pointer over the view, one pass over what was drawn to find
 //!   the item under it, and one read of its event for the readout.
+//!
+//! On the development Mac, in release, a lane of 10M packets and 10M ticks
+//! takes about 5 ms for two hovered frames (`a_frame_of_10m_packets_stays_within_budget`).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
@@ -2667,5 +2670,69 @@ mod tests {
         assert_eq!(click(pos2(x, f.y(2.004))), Some(6000));
         // On the send at 5.1 ms, about 5 points from the drop: the send.
         assert_eq!(click(pos2(x, f.y(5.1))), Some(510));
+    }
+
+    /// Spec §4 and §6.4: one frame over a lane of 10M packets and 10M ticks
+    /// stays far below a 16 ms frame, zoomed out (density bars) and zoomed in
+    /// (arrows), with the pointer over the view (decision 22). Run by hand, in release:
+    ///
+    /// cargo test --release -p qlog-viewer frame_of_10m -- --ignored --nocapture
+    #[test]
+    #[ignore = "large; run by hand before closing a milestone"]
+    fn a_frame_of_10m_packets_stays_within_budget() {
+        const N: u32 = 10_000_000;
+        let end = f64::from(N) * 0.001;
+        let e = Endpoint {
+            start: 0.0,
+            end,
+            sent: (0..N)
+                .map(|i| p(f64::from(i) * 0.001, i, u64::from(i)))
+                .collect(),
+            ticks: (0..N)
+                .map(|i| Mark {
+                    t: f64::from(i) * 0.001,
+                    row: i,
+                })
+                .collect(),
+            tick_names: vec![0; N as usize],
+            names: vec!["quic:packet_lost".into()],
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        let mut s = ViewState::default();
+        let ticks = s.ticks(&d, &on(&["quic:packet_lost"])).clone();
+        let build = start.elapsed();
+        let big = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1400.0));
+        let (full, zoomed) = (
+            Frame {
+                rect: big,
+                ..frame(0.0, end)
+            },
+            Frame {
+                rect: big,
+                ..frame(end * 0.4, end * 0.4 + 0.5)
+            },
+        );
+        let start = std::time::Instant::now();
+        // Each frame hovered in its middle: on a density bar, then on an
+        // arrow or a tick.
+        let hovered_frame = |f: &Frame| {
+            let l = layout(&d, f, &ticks, &mut label);
+            let item = hovered(&d, f, &l, f.rect.center());
+            (l, item.map(|i| readout(&d, f, &i, &mut read)))
+        };
+        let (full, full_text) = hovered_frame(&full);
+        let (zoomed, zoomed_text) = hovered_frame(&zoomed);
+        let frames = start.elapsed();
+        println!(
+            "{N} packets: diagram and tick cache in {build:?}; two hovered frames in {frames:?} -> {} and {} shapes",
+            full.shapes.len(),
+            zoomed.shapes.len()
+        );
+        assert!(full.dense && !zoomed.dense);
+        assert!(full_text.is_some_and(|t| t.contains(" sent, ")));
+        assert!(zoomed_text.is_some());
+        assert!(frames.as_secs_f64() < 0.010, "two frames took {frames:?}");
     }
 }

@@ -67,6 +67,27 @@ You can also open files with the Open… button or by dropping them on the windo
   data: you cannot pan or zoom out past it.
   **Export PNG…** and **Export SVG…** save the view as it is on screen; the
   light theme (top bar) suits figures for paper.
+- **Sequence**: one group as a sequence diagram, time running down, the
+  client on the left and the server on the right (from `vantage_point`; pick
+  the side when the trace does not say). On its own the group is one-sided:
+  sends leave its lane and receives enter it, dashed because the other end's
+  time is unknown. **Merge with** another group, from the same file or
+  another, to match each packet sent with its receive by packet number space,
+  `path_id` and packet number; pairs with the same `group_id` and opposite
+  vantage points are suggested. A packet never received ends with ✕ (red if
+  the sender declared it lost), a receive without a send is dashed from the
+  sender, and duplicate receives are orange. The server clock is moved onto
+  the client's by an offset θ: the `reference_time` epochs when the matched
+  packets allow them, otherwise the middle of the range they allow; the line
+  above the diagram says which, and **Manual offset** nudges it. Other events
+  can be ticks on their lane: **Ticks** (with **All** and **None**) turns
+  them on by name (none at first; the names stay on for the session).
+  Dropped packets are dots and buffered packets squares. Hover an arrow,
+  tick, marker or bar to read what it is, its times and the one-way delay;
+  click an arrow to see both ends' JSON.
+  When packets are under 2 points apart, each lane shows density bars
+  instead; zoom in to see arrows. Navigation and export work as in the
+  Congestion view, on the time axis.
 
 ## Building on Linux
 
