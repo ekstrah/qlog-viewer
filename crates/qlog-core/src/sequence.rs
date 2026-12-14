@@ -82,8 +82,9 @@ mod tests {
     const HEADER: &str = r#""file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json""#;
 
     /// A file with one trace per entry of `traces`: (vantage_point JSON or
-    /// "", group_id of its one event or "").
-    fn file(traces: &[(&str, &str)]) -> LoadedFile {
+    /// "", group_id of its one event: None writes no key, Some("") an explicit
+    /// empty one).
+    fn file(traces: &[(&str, Option<&str>)]) -> LoadedFile {
         let traces: Vec<String> = traces
             .iter()
             .map(|(vp, group)| {
@@ -92,10 +93,9 @@ mod tests {
                 } else {
                     format!(r#""vantage_point": {vp}, "#)
                 };
-                let group = if group.is_empty() {
-                    String::new()
-                } else {
-                    format!(r#""group_id": "{group}", "#)
+                let group = match group {
+                    None => String::new(),
+                    Some(g) => format!(r#""group_id": "{g}", "#),
                 };
                 format!(
                     r#"{{{vp}"event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [{{"time": 1, {group}"name": "quic:a", "data": {{}}}}]}}"#
@@ -149,14 +149,16 @@ mod tests {
     #[test]
     fn pairs_are_suggested_for_equal_groups_and_opposite_types() {
         let f = file(&[
-            (r#"{"type": "client"}"#, ""),                    // 0
-            (r#"{"type": "server"}"#, ""),                    // 1
-            (r#"{"type": "server"}"#, "abc"),                 // 2
-            (r#"{"type": "client"}"#, "abc"),                 // 3
-            (r#"{"type": "client"}"#, ""),                    // 4
-            (r#"{"type": "network", "flow": "server"}"#, ""), // 5
-            ("", ""),                                         // 6
-            (r#"{"type": "server"}"#, "abd"),                 // 7
+            (r#"{"type": "client"}"#, None),                    // 0
+            (r#"{"type": "server"}"#, None),                    // 1
+            (r#"{"type": "server"}"#, Some("abc")),             // 2
+            (r#"{"type": "client"}"#, Some("abc")),             // 3
+            (r#"{"type": "client"}"#, None),                    // 4
+            (r#"{"type": "network", "flow": "server"}"#, None), // 5
+            ("", None),                                         // 6
+            (r#"{"type": "server"}"#, Some("abd")),             // 7
+            (r#"{"type": "server"}"#, Some("")),                // 8
+            (r#"{"type": "client"}"#, Some("")),                // 9
         ]);
         let t = |i| trace(&f, i);
         // The group of trace i's one event.
@@ -175,5 +177,10 @@ mod tests {
         assert!(!pair(0, 5));
         // No vantage point.
         assert!(!pair(6, 1));
+        // An explicit empty group_id is a name: it pairs with another one...
+        assert!(pair(8, 9) && pair(9, 8));
+        // ...and never with the default group.
+        assert!(!pair(0, 8) && !pair(8, 0));
+        assert!(!pair(9, 1) && !pair(1, 9));
     }
 }
