@@ -1414,6 +1414,49 @@ mod tests {
     }
 
     #[test]
+    fn the_first_send_matches_and_an_unkeyed_receive_stays_unmatched() {
+        use ArrowKind::*;
+        let f = pair_file(
+            &[
+                // The same key twice: the receive matches the first.
+                &packet(10.0, "sent", "1RTT", 0, ""),
+                &packet(11.0, "sent", "1RTT", 0, ""),
+            ],
+            &[
+                &packet(20.0, "received", "1RTT", 0, ""),
+                // No packet number space, or no packet number: no send to match.
+                r#"{"time": 21, "name": "quic:packet_received", "data": {"header": {"packet_type": "retry"}}}"#,
+                r#"{"time": 22, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT"}}}"#,
+            ],
+            ["", ""],
+        );
+        let (c, s) = endpoints(&f);
+        let d = Diagram::merged(c, s);
+        assert_eq!(
+            arrows(&d, 0),
+            vec![
+                (10.0, Some(20.0), Matched),
+                (11.0, None, Unreceived { lost: false }),
+            ]
+        );
+        assert_eq!(
+            arrows(&d, 1),
+            vec![(21.0, None, Received), (22.0, None, Received)]
+        );
+        assert_eq!(
+            d.stats[0],
+            MatchStats {
+                matched: 1,
+                duplicates: 0,
+                unreceived: 1,
+                lost: 0,
+                unsent: 0,
+                unkeyed: 2,
+            }
+        );
+    }
+
+    #[test]
     fn merged_pairs_use_the_reference_time_epochs() {
         let f = pair_file(
             &[
