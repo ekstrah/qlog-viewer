@@ -648,10 +648,11 @@ pub enum Method {
     Epoch,
     /// Step 2: the midpoint of [θ_min, θ_max].
     Midpoint,
-    /// Step 3: only one direction has matches; θ_epoch.
+    /// Step 3: only one direction has matches; θ_epoch, within that
+    /// direction's bound.
     EpochOneDirection,
-    /// Step 3: only one direction has matches and there is no θ_epoch; the
-    /// one bound there is.
+    /// Step 3: only one direction has matches and there is no θ_epoch, or it
+    /// is outside that bound; the one bound there is.
     Bound,
     /// Step 4: no matches; θ_epoch.
     EpochNoMatches,
@@ -741,8 +742,9 @@ pub fn align(
         }
         (Some(lo), Some(hi), Some(e)) if lo <= e && e <= hi => (e, Method::Epoch),
         (Some(lo), Some(hi), _) => (mid(lo, hi), Method::Midpoint),
-        (Some(_), None, Some(e)) | (None, Some(_), Some(e)) => (e, Method::EpochOneDirection),
-        (Some(b), None, None) | (None, Some(b), None) => (b, Method::Bound),
+        (Some(lo), None, Some(e)) if e >= lo => (e, Method::EpochOneDirection),
+        (None, Some(hi), Some(e)) if e <= hi => (e, Method::EpochOneDirection),
+        (Some(b), None, _) | (None, Some(b), _) => (b, Method::Bound),
         (None, None, Some(e)) => {
             warnings.add(WarningKind::ClockNoMatches, None);
             (e, Method::EpochNoMatches)
@@ -947,6 +949,11 @@ mod tests {
         assert_eq!((a.method, a.theta), (Method::EpochOneDirection, 7.0));
         let a = align(&[], &down, Some(7.0), &mut w);
         assert_eq!((a.method, a.theta), (Method::EpochOneDirection, 7.0));
+        // An epoch outside the one bound would draw every arrow backward.
+        let a = align(&up, &[], Some(10.0), &mut w);
+        assert_eq!((a.method, a.theta), (Method::Bound, 7.25));
+        let a = align(&[], &down, Some(5.0), &mut w);
+        assert_eq!((a.method, a.theta), (Method::Bound, 6.25));
         assert!(w.is_empty(), "{w:?}");
     }
 
