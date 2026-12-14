@@ -20,7 +20,7 @@ use crate::warnings::{WarningKind, Warnings};
 
 /// A lane of the diagram: the client on the left, the server on the right
 /// (spec §6.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Client,
     Server,

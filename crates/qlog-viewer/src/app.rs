@@ -1885,7 +1885,7 @@ mod tests {
         assert_eq!(first.len(), 2999);
         // Frames later: the same list, not a rebuilt one.
         assert!(Arc::ptr_eq(&first, &app.partner_list(me(groups[0]))));
-        // Another trace, group: rebuilt.
+        // Another group of the same trace: rebuilt.
         let second = app.partner_list(me(groups[1]));
         assert!(!Arc::ptr_eq(&first, &second));
         // Closing the file clears it.

@@ -177,7 +177,7 @@ impl WarningKind {
             Self::TimeNotFinite => "main-schema-15 §7.1",
             Self::RelativeTimeOverflow => "spec §5.6",
             Self::ClockNoMatches | Self::ClockDrift | Self::ClockPairOverflow => {
-                "spec §6.4 (clock alignment is viewer behaviour; the drafts define none)"
+                "spec §6.4 (clock alignment is viewer behavior; the drafts define none)"
             }
             Self::DropTrigger => "quic-events-14 §5.7",
             Self::BufferTrigger => "quic-events-14 §5.8",

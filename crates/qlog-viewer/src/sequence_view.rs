@@ -6,12 +6,12 @@
 //! - two binary searches per lane to find the candidate arrows, then at most
 //!   [`MAX_ARROWS`] arrows drawn; past that, or when a lane has more than one
 //!   packet per [`MIN_SPACING`] points, density bars instead, which cost
-//!   O(H log n) for a view H points high;
-//! - O(H log n) for ticks and markers, at most one of each per
+//!   O(H log(n/H)) for a view H points high;
+//! - O(H log(n/H)) for ticks and markers, at most one of each per
 //!   [`MIN_SPACING`] points;
 //! - at most 2·H / row height label parses;
 //! - with the pointer over the view, one pass over what was drawn to find
-//!   the item under it, and one read of its event for the readout.
+//!   the item under it, and at most two reads of events for the readout.
 //!
 //! On the development Mac, in release, a lane of 10M packets and 10M ticks
 //! takes about 4 ms for two hovered frames (`a_frame_of_10m_packets_stays_within_budget`);
@@ -217,7 +217,7 @@ pub struct Layout {
     /// lane.
     pub axis: Vec<(f32, String)>,
     pub hits: Vec<Hit>,
-    /// Density bars instead of arrows: picks go through [`dense_pick`].
+    /// Density bars instead of arrows: picks go through [`dense_hit`].
     pub dense: bool,
 }
 
@@ -723,6 +723,7 @@ fn pick(lane: usize, row: u32) -> Pick {
 }
 
 /// The hit nearest to `pos`, within [`CLICK_RADIUS`].
+#[cfg(test)]
 pub fn nearest(hits: &[Hit], pos: Pos2) -> Option<Pick> {
     nearest_hit(hits, pos).map(|(_, p, _)| p)
 }
@@ -748,6 +749,7 @@ fn nearest_hit(hits: &[Hit], pos: Pos2) -> Option<(f32, Pick, Item)> {
 
 /// With density bars, the packet nearest in time to `pos` on the nearer
 /// lane, within [`CLICK_RADIUS`].
+#[cfg(test)]
 pub fn dense_pick(d: &Diagram, f: &Frame, pos: Pos2) -> Option<Pick> {
     dense_hit(d, f, pos).map(|(_, p)| p)
 }
@@ -1044,6 +1046,7 @@ fn data_key(d: &Diagram) -> Id {
 }
 
 /// The time range shown for `d`, once the view has been drawn.
+#[cfg(test)]
 pub fn range(ctx: &egui::Context, d: &Diagram) -> Option<(f64, f64)> {
     ctx.data(|m| m.get_temp(data_key(d)))
 }
@@ -1652,7 +1655,9 @@ mod tests {
         assert!(thinned(&none, |x| *x, 0.0, 10.0, 300).is_empty());
         let dense: Vec<f64> = (0..5000).map(|i| f64::from(i) * 0.002).collect();
         let sparse = vec![0.0, 0.5, 0.5, 3.0, 9.99, 10.0, 12.0];
-        // A missing index gives a NaN tick time, which ends the search.
+        // The app never passes NaN times: `shown_ticks` makes only valid
+        // indices. The search stops at a NaN, which here happens to leave
+        // the same marks as `partition_point` does for this small input.
         let nan = vec![0.0, 1.0, f64::NAN, 5.0];
         for ts in [&dense, &sparse, &nan] {
             for (from, to, rows) in [
