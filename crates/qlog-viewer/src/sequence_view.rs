@@ -12,7 +12,7 @@
 //! - at most 2·H / row height label parses.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use qlog_core::sequence::{Arrow, ArrowKind, Diagram, Endpoint, Mark, Packet};
@@ -131,6 +131,7 @@ impl Frame {
             && (self.hi - self.lo).is_finite()
             && self.ms_per_point().is_finite()
             && self.theta.is_finite()
+            && self.rect.is_finite()
             && self.rect.height() > 0.0
             && self.rect.width() > 0.0
     }
@@ -149,8 +150,10 @@ impl Frame {
             }
             (0.0, 1.0)
         } else {
-            let a = (self.lo - t0) / (t1 - t0);
-            let b = (self.hi - t0) / (t1 - t0);
+            // At half scale, so that no difference overflows.
+            let (h0, d) = (t0 / 2.0, t1 / 2.0 - t0 / 2.0);
+            let a = (self.lo / 2.0 - h0) / d;
+            let b = (self.hi / 2.0 - h0) / d;
             (a.min(b).max(0.0), a.max(b).min(1.0))
         };
         (s0 <= s1).then_some((s0, s1))
@@ -159,7 +162,7 @@ impl Frame {
     /// The point `s` along the line from (`x0`, `t0`) to (`x1`, `t1`), for
     /// an `s` that [`Frame::clip`] returned.
     fn along(&self, (x0, t0): (f32, f64), (x1, t1): (f32, f64), s: f64) -> Pos2 {
-        let t = (t0 + (t1 - t0) * s).clamp(self.lo, self.hi);
+        let t = (t0 * (1.0 - s) + t1 * s).clamp(self.lo, self.hi);
         pos2(x0 + (x1 - x0) * s as f32, self.y(t))
     }
 }
@@ -198,9 +201,9 @@ pub struct Layout {
     pub dense: bool,
 }
 
-/// Each lane's endpoint address and tick count: the lanes a tick cache was
-/// made for.
-type LaneKey = [(usize, usize); 2];
+/// Each lane's endpoint (weakly held, so its address cannot be reused while
+/// cached) and tick count: the lanes a tick cache was made for.
+type LaneKey = [(Weak<Endpoint>, usize); 2];
 
 /// What the user set in the view of one lanes pair: the manual offset; and
 /// the ticks drawn for the tick names turned on.
@@ -220,12 +223,14 @@ impl ViewState {
     pub fn ticks(&mut self, d: &Diagram, on: &BTreeSet<String>) -> &[Vec<u32>; 2] {
         let lanes = d.lanes.each_ref().map(|l| {
             l.as_ref()
-                .map_or((0, 0), |e| (Arc::as_ptr(e) as usize, e.ticks.len()))
+                .map_or((Weak::new(), 0), |e| (Arc::downgrade(e), e.ticks.len()))
         });
-        let fresh = self
-            .shown_for
-            .as_ref()
-            .is_some_and(|(l, o)| *l == lanes && o == on);
+        let fresh = self.shown_for.as_ref().is_some_and(|(l, o)| {
+            o == on
+                && l.iter()
+                    .zip(&lanes)
+                    .all(|(a, b)| a.0.ptr_eq(&b.0) && a.1 == b.1)
+        });
         if !fresh {
             self.shown = d
                 .lanes
@@ -481,7 +486,7 @@ fn arrows(
         let (x0, xo) = (f.x(lane), f.x(other));
         let xm = (x0 + xo) / 2.0;
         for a in list {
-            let t0 = d.display(lane, a.t, f.theta);
+            let t0 = near(d.display(lane, a.t, f.theta));
             let from = if a.leaves() { lane } else { other };
             let color = DIRECTION[from];
             let event = EventRef { lane, row: a.row };
@@ -493,7 +498,7 @@ fn arrows(
                         lane: other,
                         row: m.row,
                     });
-                    let t1 = d.display(other, m.t, f.theta);
+                    let t1 = near(d.display(other, m.t, f.theta));
                     let color = if a.kind == ArrowKind::Duplicate {
                         DUPLICATE
                     } else {
@@ -1187,8 +1192,42 @@ mod tests {
             ..frame(0.0, f64::MAX)
         };
         let l = layout(&d, &f, &[vec![], vec![]], &mut label);
-        assert!(l.axis.iter().all(|(y, _)| y.is_finite()), "{:?}", l.axis);
+        assert!(l.axis.is_empty(), "{:?}", l.axis);
         assert!(f.valid() && !l.shapes.is_empty());
+    }
+
+    #[test]
+    fn an_arrow_between_far_apart_ends_stays_finite() {
+        // The two display times differ by more than f64::MAX, so their
+        // difference is infinite; the arrow still crosses the view.
+        let client = Endpoint {
+            start: 0.0,
+            end: 0.5e308,
+            sent: vec![p(0.5e308, 0, 1)],
+            ..Default::default()
+        };
+        let server = Endpoint {
+            start: -1.5e308,
+            end: -1.5e308,
+            received: vec![p(-1.5e308, 0, 1)],
+            ..Default::default()
+        };
+        let d = Diagram::merged(Arc::new(client), Arc::new(server));
+        let f = frame(0.4e308, 0.6e308);
+        let l = layout(&d, &f, &[vec![], vec![]], &mut label);
+        let got = segments(&l);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let (a, b, _) = got[0];
+        assert_eq!(a, pos2(f.x(0), f.y(d.display(0, 0.5e308, f.theta))));
+        assert_eq!(b.y, f.rect.top());
+        for h in &l.hits {
+            let ok = match *h {
+                Hit::Segment(a, b, ..) => a.is_finite() && b.is_finite(),
+                Hit::Point(q, ..) => q.is_finite(),
+            };
+            assert!(ok, "{h:?}");
+        }
+        assert!(l.labels.iter().all(|(p, _)| p.is_finite()));
     }
 
     #[test]
