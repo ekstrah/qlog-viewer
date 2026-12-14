@@ -923,6 +923,7 @@ mod tests {
         assert!(lo <= -40.25 && -40.25 <= hi, "{a:?}");
         assert!(lo <= a.theta && a.theta <= hi, "{a:?}");
         assert!((a.theta - (-40.25 - 0.4)).abs() < 1e-9, "{a:?}");
+        assert!(w.is_empty(), "{w:?}");
     }
 
     #[test]
@@ -1001,7 +1002,7 @@ mod tests {
     fn drift_still_uses_the_midpoint_with_a_warning() {
         // Step 5: θ ≤ 1 from the first pair, θ ≥ 5 from the second.
         let mut w = Warnings::default();
-        let a = align(&[(0.0, 1.0)], &[(10.0, 5.0)], Some(3.0), &mut w);
+        let a = align(&[(0.0, 1.0)], &[(10.0, 5.0)], Some(2.0), &mut w);
         assert_eq!((a.theta_min, a.theta_max), (Some(5.0), Some(1.0)));
         assert_eq!((a.method, a.theta), (Method::Drift, 3.0));
         assert_eq!(w.count(WarningKind::ClockDrift), 1);
@@ -1085,6 +1086,8 @@ mod tests {
             r#"{"time": 8, "name": "quic:packet_buffered", "data": {"header": {"packet_type": "1RTT"}}}"#,
             r#"{"time": 9, "name": "quic:packet_lost", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}}}"#,
             r#"{"time": 9, "name": "quic:packet_lost", "data": {"header": {"packet_type": "1RTT", "packet_number": "0"}}}"#,
+            // The same number on another path is another packet.
+            r#"{"time": 9, "name": "quic:packet_lost", "path_id": 1, "data": {"header": {"packet_type": "1RTT", "packet_number": 0}}}"#,
             r#"{"time": 9.5, "name": "quic:packet_lost", "data": {"trigger": "pto_expired"}}"#,
             r#"{"time": 10, "name": "quic:connection_closed", "data": {}}"#,
             r#"{"time": 11, "name": "quic:packet_sent", "group_id": "other", "data": {"header": {"packet_type": "1RTT", "packet_number": 9}}}"#,
@@ -1108,7 +1111,13 @@ mod tests {
             vec![(4.0, Some(key(ApplicationData, Some(0), 0))), (6.0, None)]
         );
         // The same lost packet twice is one key; a loss without a header has none.
-        assert_eq!(e.lost, vec![key(ApplicationData, None, 0)]);
+        assert_eq!(
+            e.lost,
+            vec![
+                key(ApplicationData, None, 0),
+                key(ApplicationData, Some(1), 0)
+            ]
+        );
         assert_eq!(e.dropped, vec![Mark { t: 7.0, row: 6 }]);
         assert_eq!(e.buffered, vec![Mark { t: 8.0, row: 7 }]);
         let ticks: Vec<_> = e
@@ -1121,6 +1130,7 @@ mod tests {
             ticks,
             vec![
                 (2.0, "quic:parameters_set"),
+                (9.0, "quic:packet_lost"),
                 (9.0, "quic:packet_lost"),
                 (9.0, "quic:packet_lost"),
                 (9.5, "quic:packet_lost"),
@@ -1571,6 +1581,7 @@ mod tests {
             Some("1RTT 3 · X:\u{FFFD}\u{FFFD} ? ?")
         );
     }
+
     #[test]
     fn a_marker_trigger_is_read_for_the_hover_readout() {
         let t = |data: &str| trigger(format!(r#"{{"data": {data}}}"#).as_bytes());

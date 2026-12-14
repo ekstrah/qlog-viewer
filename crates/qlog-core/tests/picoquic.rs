@@ -220,6 +220,9 @@ struct SeqExpect {
     theta_min: f64,
     theta_max: f64,
     theta_epoch: f64,
+    /// The trigger of the server's one `packet_dropped`, which
+    /// quic-events-14 §5.7 does not define.
+    drop_trigger: &'static str,
 }
 
 fn check_sequence(e: &SeqExpect) {
@@ -250,7 +253,10 @@ fn check_sequence(e: &SeqExpect) {
     assert_eq!(counts(&s), e.server, "{dir}");
     assert!(c.warnings.is_empty(), "{dir}: {:?}", c.warnings);
     // The server's packet_dropped has a trigger quic-events-14 §5.7 does not
-    // define ("padding_packet", "aead not ready").
+    // define.
+    let mark = s.dropped[0];
+    let trigger = qlog_core::sequence::trigger(sf.event_bytes(st, mark.row as usize));
+    assert_eq!(trigger.as_deref(), Some(e.drop_trigger), "{dir}");
     assert_eq!(s.warnings.count(WarningKind::DropTrigger), 1, "{dir}");
     assert_eq!(s.warnings.total(), 1, "{dir}: {:?}", s.warnings);
     let d = Diagram::merged(Arc::new(c), Arc::new(s));
@@ -293,6 +299,7 @@ fn sequence_diagram_of_the_picoquic_pairs() {
             theta_min: -5.542,
             theta_max: -5.452,
             theta_epoch: -5.505,
+            drop_trigger: "padding_packet",
         },
         SeqExpect {
             dir: "multipath",
@@ -305,6 +312,7 @@ fn sequence_diagram_of_the_picoquic_pairs() {
             theta_min: -5.778,
             theta_max: -5.687,
             theta_epoch: -5.74,
+            drop_trigger: "aead not ready",
         },
     ] {
         check_sequence(&e);
