@@ -435,7 +435,7 @@ const MIN_Y_HEIGHT: f64 = 1e-6;
 /// one f64 step there) and at most `min..max`: a narrower range is widened
 /// around its centre, then moved inside like [`clamp_range`]. The result is
 /// finite and ascending (spec §6.3, §9.1).
-fn zoom_range(lo: f64, hi: f64, min: f64, max: f64, floor: f64) -> (f64, f64) {
+pub(crate) fn zoom_range(lo: f64, hi: f64, min: f64, max: f64, floor: f64) -> (f64, f64) {
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
         return (min, max);
     }

@@ -9,15 +9,20 @@
 //!   O(H log n) for a view H points high;
 //! - O(H log n) for ticks and markers, at most one of each per
 //!   [`MIN_SPACING`] points;
-//! - at most 2·H / row height label parses.
+//! - at most 2·H / row height label parses;
+//! - with the pointer over the view, one pass over what was drawn to find
+//!   the item under it, and one read of its event for the readout.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
-use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use egui::{
+    Align2, Color32, Id, LayerId, Order, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
+    TextStyle, UiBuilder, pos2, vec2,
+};
 use qlog_core::sequence::{Arrow, ArrowKind, Diagram, Endpoint, Mark, Packet};
 
-use crate::congestion_view::trimmed;
+use crate::congestion_view::{WHEEL_ZOOM_SPEED, X_MARGIN, claim, clamp_range, trimmed, zoom_range};
 
 /// The distance from each edge of the view to its lane, in points. The time
 /// labels sit left of the client lane.
@@ -178,6 +183,15 @@ pub enum Item {
     Dropped(usize, Mark),
     /// A `packet_buffered` marker on lane `.0`.
     Buffered(usize, Mark),
+    /// A density bar on `lane`: its display times, and the packets sent and
+    /// received in it. Bars are not hits: [`hovered`] finds them.
+    Bar {
+        lane: usize,
+        from: f64,
+        to: f64,
+        sent: usize,
+        received: usize,
+    },
 }
 
 /// Something a click can select, in points: what it picks, and what it is.
@@ -748,6 +762,163 @@ fn dense_packet(d: &Diagram, f: &Frame, pos: Pos2) -> Option<(f32, usize, u32, f
     (dist <= CLICK_RADIUS).then_some((dist, lane, best.row, t))
 }
 
+/// What the pointer at `pos` is over, for the hover readout (decision 22):
+/// the nearest thing within [`CLICK_RADIUS`], found as a click finds it
+/// (decision 17), except that with density bars a packet stands for its
+/// bar. It never looks for a packet's far end, so a hovered frame makes no
+/// pass over the arrows.
+pub fn hovered(d: &Diagram, f: &Frame, lay: &Layout, pos: Pos2) -> Option<Item> {
+    let drawn = nearest_hit(&lay.hits, pos).map(|(dist, _, item)| (dist, item));
+    // A packet just outside the view has no bar shown to read out.
+    let bar = lay
+        .dense
+        .then(|| dense_packet(d, f, pos))
+        .flatten()
+        .filter(|&(.., t)| f.lo <= t && t <= f.hi)
+        .map(|(dist, lane, _, t)| (dist, bar_at(d, f, lane, t)));
+    [drawn, bar]
+        .into_iter()
+        .flatten()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, item)| item)
+}
+
+/// The density bar of `lane` that holds display time `t`, counted as
+/// [`bars`] counts it: from [`edge`] `r` to `r + 1`.
+fn bar_at(d: &Diagram, f: &Frame, lane: usize, t: f64) -> Item {
+    let rows = (f.rect.height() / BUCKET).ceil() as usize;
+    let r = (1..rows).take_while(|&r| edge(f, r) <= t).count();
+    let (from, to) = (edge(f, r), edge(f, r + 1));
+    let at = |x: &Packet| d.display(lane, x.t, f.theta);
+    let count = |p: &[Packet]| {
+        let a = p.partition_point(|x| at(x) < from);
+        p.partition_point(|x| at(x) < to).saturating_sub(a)
+    };
+    let (sent, received) = d.lanes[lane]
+        .as_deref()
+        .map_or((0, 0), |e| (count(&e.sent), count(&e.received)));
+    Item::Bar {
+        lane,
+        from,
+        to,
+        sent,
+        received,
+    }
+}
+
+/// What the view reads from an event, and only for the labels it draws and
+/// the item the pointer is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Read {
+    /// A packet's label (decision 16, [`qlog_core::sequence::label`]).
+    Label,
+    /// The `trigger` of a `packet_dropped` or `packet_buffered`
+    /// ([`qlog_core::sequence::trigger`]).
+    Trigger,
+    /// The event's `path_id` (multipath-00 §6).
+    PathId,
+}
+
+/// The lanes' names.
+const SIDES: [&str; 2] = ["client", "server"];
+
+/// The hover readout of `item` (decision 22). Times are display times, θ
+/// applied, in ms with three decimals, as the congestion view writes time
+/// (spec §6.3). `read` is called for this item only: at most twice.
+pub fn readout(
+    d: &Diagram,
+    f: &Frame,
+    item: &Item,
+    read: &mut dyn FnMut(usize, u32, Read) -> Option<String>,
+) -> String {
+    let ms = |t: f64| format!("{t:.3} ms");
+    let mut out: Vec<String> = Vec::new();
+    match *item {
+        Item::Arrow(lane, a) => {
+            let from = if a.leaves() { lane } else { 1 - lane };
+            out.push(format!("{} → {}", SIDES[from], SIDES[1 - from]));
+            out.extend(read(lane, a.row, Read::Label));
+            out.extend(read(lane, a.row, Read::PathId).map(|p| format!("path_id {p}")));
+            let t = d.display(lane, a.t, f.theta);
+            match (a.kind, a.far) {
+                (ArrowKind::Matched | ArrowKind::Duplicate, Some(m)) => {
+                    let r = d.display(1 - lane, m.t, f.theta);
+                    out.push(format!("sent {}", ms(t)));
+                    out.push(format!("received {}", ms(r)));
+                    out.push(format!("one-way delay {}", ms(r - t)));
+                    if a.kind == ArrowKind::Duplicate {
+                        out.push("duplicate receive".into());
+                    }
+                }
+                (ArrowKind::Unreceived { lost }, _) => {
+                    out.push(format!("sent {}", ms(t)));
+                    out.push(
+                        if lost {
+                            "never received (lost)"
+                        } else {
+                            "never received"
+                        }
+                        .into(),
+                    );
+                }
+                (ArrowKind::Unsent, _) => {
+                    out.push(format!("received {}", ms(t)));
+                    out.push("no send logged".into());
+                }
+                _ => {
+                    // The far end is not known: one-sided mode, or a packet
+                    // with no key to match on (decision 5).
+                    let what = if a.leaves() { "sent" } else { "received" };
+                    out.push(format!("{what} {}", ms(t)));
+                    out.push(
+                        if d.is_merged() {
+                            "not matched: no packet number"
+                        } else {
+                            "other side not shown"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        Item::Tick(lane, i) => {
+            if let Some(e) = d.lanes[lane].as_deref()
+                && let Some(m) = e.ticks.get(i as usize)
+            {
+                let name = e
+                    .tick_names
+                    .get(i as usize)
+                    .and_then(|&n| e.names.get(usize::from(n)));
+                out.push(name.map_or("?", String::as_str).to_owned());
+                let t = d.display(lane, m.t, f.theta);
+                out.push(format!("{} lane, {}", SIDES[lane], ms(t)));
+            }
+        }
+        Item::Dropped(lane, m) | Item::Buffered(lane, m) => {
+            let name = if matches!(item, Item::Dropped(..)) {
+                "quic:packet_dropped"
+            } else {
+                "quic:packet_buffered"
+            };
+            out.push(name.into());
+            let t = d.display(lane, m.t, f.theta);
+            out.push(format!("{} lane, {}", SIDES[lane], ms(t)));
+            out.extend(read(lane, m.row, Read::Trigger).map(|t| format!("trigger {t}")));
+        }
+        Item::Bar {
+            lane,
+            from,
+            to,
+            sent,
+            received,
+        } => {
+            out.push(format!("{} lane, {:.3} – {}", SIDES[lane], from, ms(to)));
+            out.push(format!("{sent} sent, {received} received"));
+        }
+    }
+    out.join("\n")
+}
+
 /// The other end of the matched or duplicate arrow at event `row` of `lane`:
 /// one pass over the arrows, for one click.
 fn far_of(d: &Diagram, lane: usize, row: u32) -> Option<EventRef> {
@@ -769,6 +940,251 @@ fn far_of(d: &Diagram, lane: usize, row: u32) -> Option<EventRef> {
             lane: other,
             row: a.row,
         })
+}
+
+/// The height of the lane titles above the time area, in points.
+const HEADER: f32 = 24.0;
+
+/// The narrowest time range the view zooms to, in ms. Far from 0,
+/// [`zoom_range`] makes it 1e-12 of the time at the middle instead, as in
+/// the congestion view.
+const MIN_WIDTH: f64 = 1e-6;
+
+/// The layer the view paints on (spec §7). Export reads it back (spec §8).
+pub fn layer() -> LayerId {
+    LayerId::new(Order::Background, Id::unique("qlog-viewer sequence view"))
+}
+
+/// θ as drawn: the chosen θ plus the manual offset; 0 in one-sided mode.
+pub fn theta(d: &Diagram, state: &ViewState) -> f64 {
+    d.alignment.map_or(0.0, |a| a.theta + state.manual_ms)
+}
+
+/// The range a diagram opens on: from its earliest lane start to its latest
+/// lane end plus 2% (as the congestion view). Both ends and the width are
+/// finite: a display time past [`f64::MAX`] stops there, a span wider than
+/// [`f64::MAX`] is cut to ±[`f64::MAX`] / 2, and the margin is left out when
+/// it would make the width overflow.
+pub fn opening(d: &Diagram, theta: f64) -> (f64, f64) {
+    let (lo, hi) = d.span(theta);
+    let (mut lo, mut hi) = (lo.max(-f64::MAX), hi.min(f64::MAX));
+    if !(hi - lo).is_finite() {
+        (lo, hi) = (lo.max(-f64::MAX / 2.0), hi.min(f64::MAX / 2.0));
+    }
+    let w = hi - lo;
+    let end = (hi + w * X_MARGIN).min(f64::MAX);
+    if w <= 0.0 {
+        // The span always holds 0, so an empty one is (0, 0).
+        (lo, lo + 1.0)
+    } else if (end - lo).is_finite() {
+        (lo, end)
+    } else {
+        (lo, hi)
+    }
+}
+
+/// Identifies a diagram by its lanes and arrows. The view range is kept per
+/// diagram, so a new diagram opens at its opening range, while a manual
+/// offset keeps the zoom.
+fn data_key(d: &Diagram) -> Id {
+    let lanes = d
+        .lanes
+        .each_ref()
+        .map(|l| l.as_ref().map_or(0, |e| Arc::as_ptr(e) as usize));
+    Id::unique((
+        "qlog-viewer sequence range",
+        lanes,
+        d.arrows.each_ref().map(Vec::len),
+        d.is_merged(),
+    ))
+}
+
+/// The time range shown for `d`, once the view has been drawn.
+pub fn range(ctx: &egui::Context, d: &Diagram) -> Option<(f64, f64)> {
+    ctx.data(|m| m.get_temp(data_key(d)))
+}
+
+/// Draws the diagram in the space left in `ui`, on [`layer`], with the lane
+/// titles `titles` (`[client, server]`) and the ticks of the names in `on`.
+/// The hover readout shows only when `hover` is true: the app turns it off
+/// while an export is pending, so a PNG screenshot never has it. `read`
+/// reads an event (see [`Read`]). Returns the rect the view covers, what a
+/// click picked, and the hover readout shown, if any.
+pub fn show(
+    ui: &mut egui::Ui,
+    d: &Diagram,
+    state: &mut ViewState,
+    on: &BTreeSet<String>,
+    titles: [&str; 2],
+    hover: bool,
+    read: &mut dyn FnMut(usize, u32, Read) -> Option<String>,
+) -> (Rect, Option<Pick>, Option<String>) {
+    let rect = ui.available_rect_before_wrap();
+    let layer = layer();
+    claim(ui.ctx(), layer, rect);
+    let (picked, shown) = ui
+        .scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, ui.visuals().panel_fill);
+            // Under the lane titles; empty, never inverted, when the view is
+            // shorter than them.
+            let top = (rect.top() + HEADER).min(rect.bottom());
+            let area = Rect::from_min_max(pos2(rect.left(), top), rect.max);
+            let theta = theta(d, state);
+            let open = opening(d, theta);
+            let id = data_key(d);
+            let resp = ui.interact(area, id, Sense::click_and_drag());
+            let range = ui.ctx().data(|m| m.get_temp(id)).unwrap_or(open);
+            let range = navigate(ui, &resp, area, range, open);
+            ui.ctx().data_mut(|m| m.insert_temp(id, range));
+            let small = TextStyle::Small.resolve(ui.style());
+            let body = TextStyle::Body.resolve(ui.style());
+            let fg = ui.visuals().text_color();
+            let f = Frame {
+                rect: area,
+                lo: range.0,
+                hi: range.1,
+                theta,
+                row_height: small.size + 4.0,
+                fg,
+            };
+            let mut label = |lane, row| read(lane, row, Read::Label);
+            let mut lay = layout(d, &f, state.ticks(d, on), &mut label);
+            painter.extend(std::mem::take(&mut lay.shapes));
+            for (at, text) in &lay.labels {
+                let at = *at - vec2(0.0, 2.0);
+                painter.text(at, Align2::CENTER_BOTTOM, text, small.clone(), fg);
+            }
+            for (y, text) in &lay.axis {
+                let at = pos2(f.x(0) - 8.0, *y);
+                painter.text(at, Align2::RIGHT_CENTER, text, small.clone(), fg);
+            }
+            let mid = rect.top() + HEADER / 2.0;
+            let at = pos2(rect.left() + 4.0, mid);
+            painter.text(at, Align2::LEFT_CENTER, "time (ms)", small.clone(), fg);
+            for (lane, align) in [(0, Align2::LEFT_CENTER), (1, Align2::RIGHT_CENTER)] {
+                if d.lanes[lane].is_some() {
+                    painter.text(pos2(f.x(lane), mid), align, titles[lane], body.clone(), fg);
+                }
+            }
+            if !d.is_merged() {
+                let at = pos2(rect.center().x, mid);
+                painter.text(at, Align2::CENTER_CENTER, "one-sided", body, fg);
+            }
+            let band = ui.ctx().data(|m| m.get_temp::<f32>(id.with("box")));
+            let dragging = resp.dragged_by(PointerButton::Primary);
+            if let (true, Some(y0), Some(p)) =
+                (dragging, band, ui.input(|i| i.pointer.latest_pos()))
+            {
+                let y0 = y0.clamp(area.top(), area.bottom());
+                let y = p.y.clamp(area.top(), area.bottom());
+                let r = Rect::from_x_y_ranges(area.x_range(), y0.min(y)..=y0.max(y));
+                painter.rect_filled(r, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.3));
+            }
+            let at = resp
+                .clicked()
+                .then(|| resp.interact_pointer_pos())
+                .flatten();
+            // The nearest of the arrows, ticks and markers drawn and, with
+            // density bars, of the packets in them.
+            let picked = at.and_then(|p| {
+                let drawn = nearest_hit(&lay.hits, p).map(|(dist, pick, _)| (dist, pick));
+                let packet = lay.dense.then(|| dense_hit(d, &f, p)).flatten();
+                [drawn, packet]
+                    .into_iter()
+                    .flatten()
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, pick)| pick)
+            });
+            // The hover readout (decision 22): one hit test, and reads for
+            // the hovered item only, while the pointer is over the view, no
+            // drag is under way and no export is pending. It is a tooltip,
+            // on its own layer, so SVG export leaves it out.
+            let shown = resp
+                .hover_pos()
+                .filter(|_| hover && !resp.dragged() && !resp.drag_stopped())
+                .and_then(|p| hovered(d, &f, &lay, p))
+                .map(|item| readout(d, &f, &item, read));
+            if let Some(text) = &shown {
+                resp.clone().on_hover_text_at_pointer(text.as_str());
+            }
+            (picked, shown)
+        })
+        .inner;
+    (rect, picked, shown)
+}
+
+/// Navigation, as the congestion view (spec §6.3) but on time only:
+/// left-drag zooms to the dragged band, Shift+left-drag moves the view, the
+/// wheel, Ctrl/Cmd+wheel and pinch zoom around the pointer, a double-click
+/// goes back to the opening view, and the range stays inside it.
+fn navigate(
+    ui: &egui::Ui,
+    resp: &Response,
+    area: Rect,
+    (mut lo, mut hi): (f64, f64),
+    open: (f64, f64),
+) -> (f64, f64) {
+    let band = resp.id.with("box");
+    if area.height() <= 0.0 {
+        // Nothing to zoom or move in, and no band to keep.
+        ui.ctx().data_mut(|m| m.remove::<f32>(band));
+        return clamp_range(lo, hi, open.0, open.1);
+    }
+    if resp.double_clicked() {
+        return open;
+    }
+    let per_point = (hi - lo) / f64::from(area.height());
+    let (lo0, top) = (lo, area.top());
+    let at = move |y: f32| lo0 + f64::from(y - top) * per_point;
+    let shift = ui.input(|i| i.modifiers.shift);
+    let mut changed = false;
+    if resp.drag_started_by(PointerButton::Primary)
+        && !shift
+        && let Some(p) = ui.input(|i| i.pointer.press_origin())
+    {
+        ui.ctx().data_mut(|m| m.insert_temp(band, p.y));
+    }
+    if resp.drag_stopped_by(PointerButton::Primary) {
+        let y0 = ui.ctx().data_mut(|m| m.remove_temp::<f32>(band));
+        // The view may have moved or shrunk since the drag started.
+        let y0 = y0.map(|y0| y0.clamp(area.top(), area.bottom()));
+        let y = ui
+            .input(|i| i.pointer.latest_pos())
+            .map(|p| p.y.clamp(area.top(), area.bottom()));
+        // Shift pressed by the frame the button comes up cancels it too.
+        if !shift
+            && let (Some(y0), Some(y)) = (y0, y)
+            && (y - y0).abs() >= 4.0
+        {
+            (lo, hi) = (at(y0.min(y)), at(y0.max(y)));
+            changed = true;
+        }
+    } else if !resp.dragged_by(PointerButton::Primary) {
+        // A drag that ended where the view could not see it (another tab,
+        // focus lost) leaves no band behind.
+        ui.ctx().data_mut(|m| m.remove::<f32>(band));
+    } else if shift {
+        // Shift pressed during a box zoom turns it into a move.
+        ui.ctx().data_mut(|m| m.remove::<f32>(band));
+        let d = f64::from(resp.drag_delta().y) * per_point;
+        (lo, hi) = (lo - d, hi - d);
+        changed = true;
+    }
+    // Ctrl/Cmd+wheel is in `zoom_delta`, not in `smooth_scroll_delta`.
+    let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+    let f = (f64::from(scroll) * WHEEL_ZOOM_SPEED).exp() * f64::from(zoom);
+    if let (true, Some(p)) = (f != 1.0, resp.hover_pos()) {
+        let c = at(p.y);
+        (lo, hi) = (c - (c - lo) / f, c + (hi - c) / f);
+        changed = true;
+    }
+    if changed {
+        ui.ctx().request_repaint();
+    }
+    // No narrower than the floor, inside the opening view, so that a deep
+    // zoom never ends on one value (decision 13).
+    zoom_range(lo, hi, open.0, open.1, MIN_WIDTH)
 }
 
 #[cfg(test)]
@@ -1252,5 +1668,892 @@ mod tests {
                 .shapes
                 .is_empty()
         );
+    }
+
+    /// Reads an event for [`show`]: labels as [`label`], a trigger, and
+    /// path 3 for the client's row 1.
+    fn read(lane: usize, row: u32, what: Read) -> Option<String> {
+        match what {
+            Read::Label => label(lane, row),
+            Read::Trigger => Some("decryption_failure".into()),
+            Read::PathId => (lane, row).eq(&(0, 1)).then(|| "3".into()),
+        }
+    }
+
+    /// One frame of the view in an 800 × 600 window, 0.1 s after the last.
+    fn run(
+        ctx: &egui::Context,
+        d: &Diagram,
+        s: &mut ViewState,
+        shift: bool,
+        events: Vec<egui::Event>,
+    ) -> (Rect, Option<Pick>, Option<String>) {
+        run_in(ctx, d, s, vec2(800.0, 600.0), shift, events)
+    }
+
+    /// [`run`] with the readout allowed or not, as during an export.
+    fn run_hover(
+        ctx: &egui::Context,
+        d: &Diagram,
+        s: &mut ViewState,
+        hover: bool,
+        events: Vec<egui::Event>,
+    ) -> Option<String> {
+        run_with(ctx, d, s, vec2(800.0, 600.0), false, hover, events).2
+    }
+
+    /// [`run`] in a window of `size`.
+    fn run_in(
+        ctx: &egui::Context,
+        d: &Diagram,
+        s: &mut ViewState,
+        size: egui::Vec2,
+        shift: bool,
+        events: Vec<egui::Event>,
+    ) -> (Rect, Option<Pick>, Option<String>) {
+        run_with(ctx, d, s, size, shift, true, events)
+    }
+
+    fn run_with(
+        ctx: &egui::Context,
+        d: &Diagram,
+        s: &mut ViewState,
+        size: egui::Vec2,
+        shift: bool,
+        hover: bool,
+        events: Vec<egui::Event>,
+    ) -> (Rect, Option<Pick>, Option<String>) {
+        let shift = egui::Event::ModifiersChanged(egui::Modifiers {
+            shift,
+            ..Default::default()
+        });
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(ctx.input(|i| i.time) + 0.1),
+            events: std::iter::once(shift).chain(events).collect(),
+            ..Default::default()
+        };
+        let mut got = (Rect::NOTHING, None, None);
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                got = show(
+                    ui,
+                    d,
+                    s,
+                    &on(&["quic:packet_lost"]),
+                    SIDES,
+                    hover,
+                    &mut read,
+                );
+            });
+        });
+        out.textures_delta.clear();
+        got
+    }
+
+    /// A context that has shown `d` once, and the view's time area.
+    fn opened(d: &Diagram, s: &mut ViewState) -> (egui::Context, Rect) {
+        let ctx = egui::Context::default();
+        let (rect, ..) = run(&ctx, d, s, false, vec![]);
+        run(&ctx, d, s, false, vec![]);
+        let area = Rect::from_min_max(pos2(rect.left(), rect.top() + HEADER), rect.max);
+        (ctx, area)
+    }
+
+    fn button(at: Pos2, pressed: bool, shift: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn drag(
+        ctx: &egui::Context,
+        d: &Diagram,
+        s: &mut ViewState,
+        from: Pos2,
+        to: Pos2,
+        shift: bool,
+    ) {
+        for events in [
+            vec![egui::Event::PointerMoved(from), button(from, true, shift)],
+            vec![egui::Event::PointerMoved(from + (to - from) * 0.5)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false, shift)],
+            vec![],
+        ] {
+            run(ctx, d, s, shift, events);
+        }
+    }
+
+    fn wheel(y: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// One frame of the view, as SVG: its layer read back at the end of the
+    /// pass, as export does (spec §8).
+    fn painted(ctx: &egui::Context, d: &Diagram, s: &mut ViewState) -> String {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut svg = String::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut rect = Rect::NOTHING;
+            egui::CentralPanel::default().show(ui, |ui| {
+                rect = show(ui, d, s, &on(&["quic:packet_lost"]), SIDES, true, &mut read).0;
+            });
+            let shapes = ui.ctx().graphics(|g| {
+                g.get(layer())
+                    .map(|l| l.all_entries().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default()
+            });
+            svg = crate::export::svg(&shapes, rect);
+        });
+        out.textures_delta.clear();
+        svg
+    }
+
+    #[test]
+    fn the_view_paints_on_its_own_layer_and_says_when_it_is_one_sided() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let ctx = egui::Context::default();
+        let svg = painted(&ctx, &d, &mut s);
+        for text in [
+            ">time (ms)</tspan>",
+            ">client</tspan>",
+            ">server</tspan>",
+            ">0:1</tspan>",
+        ] {
+            assert!(svg.contains(text), "no {text}");
+        }
+        assert!(!svg.contains(">one-sided</tspan>"));
+        let client = d.lanes[0].clone().unwrap();
+        let one = Diagram::one_sided(client, qlog_core::sequence::Side::Client);
+        let svg = painted(&ctx, &one, &mut s);
+        assert!(svg.contains(">one-sided</tspan>"));
+        assert!(!svg.contains(">server</tspan>"));
+    }
+
+    #[test]
+    fn the_view_opens_on_the_span_plus_2_percent() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, _) = opened(&d, &mut s);
+        // The client ends at 20, the server at 14; both start at 0.
+        assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+    }
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer_and_never_past_the_opening_view() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let at = area.center();
+        let f = |r: (f64, f64)| Frame {
+            rect: area,
+            lo: r.0,
+            hi: r.1,
+            ..frame(0.0, 1.0)
+        };
+        let before = f((0.0, 20.4)).ms(at.y);
+        for _ in 0..4 {
+            run(
+                &ctx,
+                &d,
+                &mut s,
+                false,
+                vec![egui::Event::PointerMoved(at), wheel(300.0)],
+            );
+        }
+        let r = range(&ctx, &d).unwrap();
+        assert!(r.1 - r.0 < 20.4 * 0.8, "{r:?}");
+        // The time under the pointer stays under it.
+        assert!((f(r).ms(at.y) - before).abs() < 1e-6, "{r:?}");
+        for _ in 0..10 {
+            run(
+                &ctx,
+                &d,
+                &mut s,
+                false,
+                vec![egui::Event::PointerMoved(at), wheel(-5000.0)],
+            );
+        }
+        assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+    }
+
+    #[test]
+    fn plain_drag_zooms_a_band_shift_drag_moves_and_a_double_click_resets() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let f = Frame {
+            rect: area,
+            ..frame(0.0, 20.4)
+        };
+        // The band from 5 to 10 ms.
+        let (a, b) = (pos2(400.0, f.y(5.0)), pos2(420.0, f.y(10.0)));
+        drag(&ctx, &d, &mut s, a, b, false);
+        let r = range(&ctx, &d).unwrap();
+        assert!(
+            (r.0 - 5.0).abs() < 1e-3 && (r.1 - 10.0).abs() < 1e-3,
+            "{r:?}"
+        );
+        // Shift+drag 1/10 of the height down: 0.5 ms earlier, same width.
+        let dy = area.height() / 10.0;
+        drag(&ctx, &d, &mut s, a, a + vec2(0.0, dy), true);
+        let m = range(&ctx, &d).unwrap();
+        assert!(
+            (m.0 - 4.5).abs() < 1e-3 && (m.1 - 9.5).abs() < 1e-3,
+            "{m:?}"
+        );
+        // Far down: stops at the top of the data.
+        drag(&ctx, &d, &mut s, a, a + vec2(0.0, 5000.0), true);
+        let m = range(&ctx, &d).unwrap();
+        assert!(m.0 == 0.0 && (m.1 - 5.0).abs() < 1e-3, "{m:?}");
+        // A double-click goes back to the opening view.
+        let click = |p| {
+            vec![
+                egui::Event::PointerMoved(p),
+                button(p, true, false),
+                button(p, false, false),
+            ]
+        };
+        run(&ctx, &d, &mut s, false, click(a));
+        run(&ctx, &d, &mut s, false, click(a));
+        run(&ctx, &d, &mut s, false, vec![]);
+        assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+    }
+
+    #[test]
+    fn a_click_selects_an_arrow_with_both_ends() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let f = Frame {
+            rect: area,
+            ..frame(0.0, 20.4)
+        };
+        // The middle of the client → server arrow #1 (10 → 14 ms).
+        let at = pos2((f.x(0) + f.x(1)) / 2.0, f.y(12.0));
+        let mut got = None;
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerMoved(at), button(at, true, false)],
+            vec![egui::Event::PointerMoved(at), button(at, false, false)],
+        ] {
+            got = got.or(run(&ctx, &d, &mut s, false, events).1);
+        }
+        assert_eq!(
+            got,
+            Some(Pick {
+                event: ev(0, 1),
+                far: Some(ev(1, 0)),
+            })
+        );
+        // Clicking does not zoom.
+        assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+    }
+
+    #[test]
+    fn a_huge_end_time_keeps_the_view_range_finite() {
+        // As in the congestion view: the 2% margin stops at the largest
+        // finite number, so the range stays drawable.
+        let e = Endpoint {
+            end: 1.79e308,
+            sent: vec![p(1.79e308, 0, 0)],
+            ..Default::default()
+        };
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        assert_eq!(opening(&d, 0.0), (0.0, f64::MAX));
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        assert_eq!(range(&ctx, &d), Some((0.0, f64::MAX)));
+        // Zoom in, then out past the opening range.
+        let at = area.center();
+        for y in [300.0, -5000.0] {
+            run(
+                &ctx,
+                &d,
+                &mut s,
+                false,
+                vec![egui::Event::PointerMoved(at), wheel(y)],
+            );
+            let (lo, hi) = range(&ctx, &d).unwrap();
+            assert!(
+                lo.is_finite() && hi.is_finite() && lo < hi,
+                "{y}: {lo} {hi}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_manual_offset_moves_the_server_lane_and_keeps_the_zoom() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        s.manual_ms = 1.0;
+        assert_eq!(theta(&d, &s), 1.0);
+        // The server now starts at −1: the opening view is −1..20.42, and
+        // the range shown stays 0..20.4.
+        assert_eq!(opening(&d, 1.0), (-1.0, 20.0 + 21.0 * 0.02));
+        run(&ctx, &d, &mut s, false, vec![]);
+        assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+        // The server's send of #7 is now drawn at 12 − 1 = 11 ms.
+        let f = Frame {
+            rect: area,
+            theta: 1.0,
+            ..frame(0.0, 20.4)
+        };
+        let l = layout(&d, &f, s.ticks(&d, &on(&[])), &mut label);
+        let s2c = segments(&l)
+            .into_iter()
+            .find(|h| h.2.event == ev(1, 1))
+            .unwrap();
+        assert!((s2c.0.y - f.y(11.0)).abs() < 1e-3, "{s2c:?}");
+    }
+
+    /// One frame, with the view shown or not, and the shapes on the view's
+    /// layer at the end of the pass.
+    fn frame_shapes(
+        ctx: &egui::Context,
+        d: &Diagram,
+        s: &mut ViewState,
+        shown: bool,
+        events: Vec<egui::Event>,
+    ) -> Vec<Shape> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            time: Some(ctx.input(|i| i.time) + 0.1),
+            events,
+            ..Default::default()
+        };
+        let mut shapes = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                if shown {
+                    show(ui, d, s, &on(&["quic:packet_lost"]), SIDES, true, &mut read);
+                }
+            });
+            shapes = ui.ctx().graphics(|g| {
+                g.get(layer())
+                    .map(|l| l.all_entries().map(|c| c.shape.clone()).collect())
+                    .unwrap_or_default()
+            });
+        });
+        out.textures_delta.clear();
+        shapes
+    }
+
+    /// The box-zoom band among `shapes`: a rect as wide as the time area
+    /// that is not the view's background.
+    fn band(shapes: &[Shape], area: Rect) -> Option<Rect> {
+        let view = Rect::from_min_max(pos2(area.left(), area.top() - HEADER), area.max);
+        shapes.iter().find_map(|s| match s {
+            Shape::Rect(r) if r.rect.x_range() == area.x_range() && r.rect != view => Some(r.rect),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_view_shorter_than_its_lane_titles_survives_a_drag() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let a = area.center();
+        let moved = |p: Pos2| egui::Event::PointerMoved(p);
+        run(
+            &ctx,
+            &d,
+            &mut s,
+            false,
+            vec![moved(a), button(a, true, false)],
+        );
+        run(&ctx, &d, &mut s, false, vec![moved(a + vec2(0.0, 40.0))]);
+        // The window shrinks to 20 points, under the 24-point lane titles,
+        // while the drag goes on and ends.
+        let small = vec2(800.0, 20.0);
+        let low = pos2(a.x, 10.0);
+        for events in [vec![moved(low)], vec![button(low, false, false)], vec![]] {
+            run_in(&ctx, &d, &mut s, small, false, events);
+        }
+        // A drag wholly in the short view.
+        let high = pos2(a.x, 2.0);
+        for events in [
+            vec![moved(low), button(low, true, false)],
+            vec![moved(high)],
+            vec![button(high, false, false)],
+            vec![],
+        ] {
+            run_in(&ctx, &d, &mut s, small, false, events);
+        }
+        assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+        let key = data_key(&d).with("box");
+        assert_eq!(ctx.data(|m| m.get_temp::<f32>(key)), None);
+    }
+
+    #[test]
+    fn shift_pressed_during_a_box_zoom_cancels_it() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let (a, b) = (area.center(), area.center() + vec2(0.0, 60.0));
+        let moved = |p: Pos2| egui::Event::PointerMoved(p);
+        run(
+            &ctx,
+            &d,
+            &mut s,
+            false,
+            vec![moved(a), button(a, true, false)],
+        );
+        run(&ctx, &d, &mut s, false, vec![moved(a + vec2(0.0, 30.0))]);
+        // Shift goes down mid-drag: the drag pans from here on.
+        run(&ctx, &d, &mut s, true, vec![moved(b)]);
+        let key = data_key(&d).with("box");
+        assert_eq!(ctx.data(|m| m.get_temp::<f32>(key)), None);
+        let shapes = frame_shapes(&ctx, &d, &mut s, true, vec![]);
+        assert_eq!(band(&shapes, area), None);
+        run(&ctx, &d, &mut s, true, vec![button(b, false, true)]);
+        run(&ctx, &d, &mut s, true, vec![]);
+        // No zoom to the band: the range is as wide as before.
+        let (lo, hi) = range(&ctx, &d).unwrap();
+        assert!((hi - lo - 20.4).abs() < 1e-9, "{lo} {hi}");
+    }
+
+    #[test]
+    fn an_overflowing_span_still_opens_on_a_finite_range() {
+        let endpoint = |start: f64, end: f64| {
+            Arc::new(Endpoint {
+                start,
+                end,
+                ..Default::default()
+            })
+        };
+        // The client starts at 1e308 and the server at −1e308, with θ = 0:
+        // the server's start shows at −2e308. Then a span from −1.2e308 to
+        // 1.2e308, whose width is past f64::MAX.
+        for (client, server) in [
+            (endpoint(1e308, 1e308), endpoint(-1e308, -1e308)),
+            (endpoint(0.0, 1.2e308), endpoint(-1.2e308, 0.0)),
+        ] {
+            let d = Diagram::merged(client, server);
+            let (lo, hi) = opening(&d, 0.0);
+            assert!(lo.is_finite() && hi.is_finite() && lo < hi, "{lo:e} {hi:e}");
+            assert!((hi - lo).is_finite(), "{lo:e} {hi:e}");
+            let mut s = ViewState::default();
+            let (ctx, area) = opened(&d, &mut s);
+            assert_eq!(range(&ctx, &d), Some((lo, hi)));
+            let f = Frame {
+                rect: area,
+                ..frame(lo, hi)
+            };
+            assert!(f.valid());
+        }
+        // A frame whose width overflows is not drawn.
+        assert!(!frame(-1.2e308, 1.2e308).valid());
+    }
+
+    #[test]
+    fn a_deep_zoom_at_a_large_time_keeps_a_range_and_zooms_back_out() {
+        // The huge-end diagram, and one whose times are around 1e12 ms.
+        let huge = Endpoint {
+            end: 1.79e308,
+            sent: vec![p(1.79e308, 0, 0)],
+            ..Default::default()
+        };
+        let large = Endpoint {
+            end: 2e12,
+            sent: vec![p(1e12, 0, 0), p(2e12, 1, 1)],
+            ..Default::default()
+        };
+        for e in [huge, large] {
+            let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+            let open = opening(&d, 0.0);
+            let mut s = ViewState::default();
+            let (ctx, area) = opened(&d, &mut s);
+            let at = area.center();
+            // 60 steps in, far past what an f64 can tell apart, then 60 out.
+            for (i, y) in [300.0; 60].into_iter().chain([-300.0; 60]).enumerate() {
+                run(
+                    &ctx,
+                    &d,
+                    &mut s,
+                    false,
+                    vec![egui::Event::PointerMoved(at), wheel(y)],
+                );
+                let (lo, hi) = range(&ctx, &d).unwrap();
+                assert!(
+                    lo.is_finite() && hi.is_finite() && lo < hi,
+                    "{:e}, step {i}: {lo:e} {hi:e}",
+                    open.1
+                );
+            }
+            assert_eq!(range(&ctx, &d), Some(open));
+        }
+    }
+
+    #[test]
+    fn a_subnormal_opening_width_zooms_to_the_opening_range() {
+        // The client ends one f64 step after 0: an opening width of 5e-324,
+        // too small to halve. Zooming in must keep the opening range.
+        let e = Endpoint {
+            end: 5e-324,
+            sent: vec![p(5e-324, 0, 0)],
+            ..Default::default()
+        };
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        let open = opening(&d, 0.0);
+        assert_eq!(open, (0.0, 5e-324));
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        for i in 0..3 {
+            run(
+                &ctx,
+                &d,
+                &mut s,
+                false,
+                vec![egui::Event::PointerMoved(area.center()), wheel(300.0)],
+            );
+            assert_eq!(range(&ctx, &d), Some(open), "step {i}");
+        }
+    }
+
+    #[test]
+    fn shift_pressed_as_the_button_comes_up_cancels_the_box_zoom() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let (a, b) = (area.center(), area.center() + vec2(0.0, 60.0));
+        let moved = |p: Pos2| egui::Event::PointerMoved(p);
+        run(
+            &ctx,
+            &d,
+            &mut s,
+            false,
+            vec![moved(a), button(a, true, false)],
+        );
+        run(&ctx, &d, &mut s, false, vec![moved(a + vec2(0.0, 30.0))]);
+        // Shift goes down and the button comes up in the same frame.
+        run(
+            &ctx,
+            &d,
+            &mut s,
+            true,
+            vec![moved(b), button(b, false, true)],
+        );
+        run(&ctx, &d, &mut s, true, vec![]);
+        let key = data_key(&d).with("box");
+        assert_eq!(ctx.data(|m| m.get_temp::<f32>(key)), None);
+        let (lo, hi) = range(&ctx, &d).unwrap();
+        assert!((hi - lo - 20.4).abs() < 1e-9, "{lo} {hi}");
+    }
+
+    #[test]
+    fn the_hover_readout_says_what_each_item_is() {
+        let d = diagram();
+        // θ + manual offset = 1: the server's times show 1 ms earlier.
+        let f = Frame {
+            theta: 1.0,
+            ..frame(0.0, 30.0)
+        };
+        let mut reads = 0;
+        let mut text = |item: Item| {
+            readout(&d, &f, &item, &mut |lane, row, what| {
+                reads += 1;
+                read(lane, row, what)
+            })
+        };
+        let arrow = |lane: usize, row: u32| {
+            let a = d.arrows[lane].iter().find(|a| a.row == row).unwrap();
+            Item::Arrow(lane, *a)
+        };
+        assert_eq!(
+            text(arrow(0, 1)),
+            "client → server\n0:1\npath_id 3\nsent 10.000 ms\nreceived 13.000 ms\none-way delay 3.000 ms"
+        );
+        assert_eq!(
+            text(arrow(1, 1)),
+            "server → client\n1:1\nsent 11.000 ms\nreceived 16.000 ms\none-way delay 5.000 ms"
+        );
+        assert_eq!(
+            text(arrow(0, 2)),
+            "client → server\n0:2\nsent 20.000 ms\nnever received (lost)"
+        );
+        // The other kinds, on made-up arrows of the client lane.
+        let made = |kind, far| {
+            Item::Arrow(
+                0,
+                Arrow {
+                    t: 3.0,
+                    row: 9,
+                    far,
+                    kind,
+                },
+            )
+        };
+        let far = Some(Mark { t: 5.0, row: 8 });
+        assert_eq!(
+            text(made(ArrowKind::Duplicate, far)),
+            "client → server\n0:9\nsent 3.000 ms\nreceived 4.000 ms\none-way delay 1.000 ms\nduplicate receive"
+        );
+        assert_eq!(
+            text(made(ArrowKind::Unreceived { lost: false }, None)),
+            "client → server\n0:9\nsent 3.000 ms\nnever received"
+        );
+        assert_eq!(
+            text(made(ArrowKind::Unsent, None)),
+            "server → client\n0:9\nreceived 3.000 ms\nno send logged"
+        );
+        assert_eq!(
+            text(made(ArrowKind::Sent, None)),
+            "client → server\n0:9\nsent 3.000 ms\nnot matched: no packet number"
+        );
+        assert_eq!(
+            text(Item::Tick(0, 0)),
+            "quic:packet_lost\nclient lane, 5.000 ms"
+        );
+        let m = Mark { t: 13.0, row: 2 };
+        assert_eq!(
+            text(Item::Dropped(1, m)),
+            "quic:packet_dropped\nserver lane, 12.000 ms\ntrigger decryption_failure"
+        );
+        assert_eq!(
+            text(Item::Buffered(1, m)),
+            "quic:packet_buffered\nserver lane, 12.000 ms\ntrigger decryption_failure"
+        );
+        let bar = Item::Bar {
+            lane: 1,
+            from: 2.0,
+            to: 2.25,
+            sent: 3,
+            received: 0,
+        };
+        assert_eq!(
+            text(bar),
+            "server lane, 2.000 – 2.250 ms\n3 sent, 0 received"
+        );
+        // A label and a path_id per arrow, a trigger per marker; nothing else.
+        drop(text);
+        assert_eq!(reads, 7 * 2 + 2);
+        // One-sided, the far end is not shown.
+        let one = Diagram::one_sided(
+            d.lanes[0].clone().unwrap(),
+            qlog_core::sequence::Side::Client,
+        );
+        let received = Item::Arrow(0, one.arrows[0][1]);
+        assert_eq!(
+            readout(&one, &f, &received, &mut read),
+            "server → client\n0:3\nreceived 16.000 ms\nother side not shown"
+        );
+    }
+
+    #[test]
+    fn hovering_finds_the_nearest_item_within_8_points() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let f = frame(0.0, 30.0);
+        let l = layout(&d, &f, s.ticks(&d, &on(&["quic:packet_lost"])), &mut label);
+        let c2s = *d.arrows[0].iter().find(|a| a.row == 1).unwrap();
+        assert_eq!(
+            hovered(&d, &f, &l, pos2(200.0, 121.0)),
+            Some(Item::Arrow(0, c2s))
+        );
+        assert_eq!(
+            hovered(&d, &f, &l, pos2(333.0, 131.0)),
+            Some(Item::Dropped(1, Mark { t: 13.0, row: 2 }))
+        );
+        // The tick at (70, 50): 7.5 points away it is found, 8.5 not.
+        assert_eq!(
+            hovered(&d, &f, &l, pos2(77.5, 50.0)),
+            Some(Item::Tick(0, 0))
+        );
+        assert_eq!(hovered(&d, &f, &l, pos2(78.5, 50.0)), None);
+    }
+
+    #[test]
+    fn a_density_bar_reads_out_its_times_and_its_packets() {
+        // 1000 sends 0.01 ms apart and a receive 0.005 ms after each: 300
+        // points for 10 ms, so bars of 1/15 ms.
+        let e = Endpoint {
+            start: 0.0,
+            end: 10.0,
+            sent: (0..1000)
+                .map(|i| p(f64::from(i) * 0.01, i, u64::from(i)))
+                .collect(),
+            received: (0..1000)
+                .map(|i| p(f64::from(i) * 0.01 + 0.005, 1000 + i, u64::from(i)))
+                .collect(),
+            ..Default::default()
+        };
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        let f = frame(0.0, 10.0);
+        let l = layout(&d, &f, &[vec![], vec![]], &mut label);
+        assert!(l.dense);
+        // At 5 ms: the bar from 5 to 5.067 ms, with the sends at 5.00 to
+        // 5.06 ms and the receives at 5.005 to 5.065 ms.
+        let item = hovered(&d, &f, &l, pos2(80.0, 150.5)).unwrap();
+        assert_eq!(
+            readout(&d, &f, &item, &mut read),
+            "client lane, 5.000 – 5.067 ms\n7 sent, 7 received"
+        );
+        // Far from the lane, nothing.
+        assert_eq!(hovered(&d, &f, &l, pos2(80.0, 400.0)), None);
+    }
+
+    #[test]
+    fn a_packet_just_outside_the_view_reads_out_no_bar() {
+        // Sends 0.01 ms apart over 0 to 10 ms, none in 5.0 to 5.1 ms; the
+        // view starts at 5 ms, so the packet nearest its top is at 4.99 ms,
+        // outside it.
+        let e = Endpoint {
+            start: 0.0,
+            end: 10.0,
+            sent: (0..1000)
+                .filter(|i| !(500..510).contains(i))
+                .map(|i| p(f64::from(i) * 0.01, i, u64::from(i)))
+                .collect(),
+            ..Default::default()
+        };
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        let f = frame(5.0, 10.0);
+        let l = layout(&d, &f, &[vec![], vec![]], &mut label);
+        assert!(l.dense);
+        let item = hovered(&d, &f, &l, pos2(f.x(0), f.y(5.0)));
+        assert_eq!(item.map(|i| readout(&d, &f, &i, &mut read)), None);
+        // Lower down, the bar holds the sends in it.
+        let item = hovered(&d, &f, &l, pos2(f.x(0), f.y(5.15))).unwrap();
+        assert!(matches!(item, Item::Bar { sent: 3, .. }), "{item:?}");
+    }
+
+    #[test]
+    fn the_readout_shows_while_hovering_but_not_while_dragging_or_in_the_export() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let f = Frame {
+            rect: area,
+            ..frame(0.0, 20.4)
+        };
+        // The middle of the client → server arrow #1 (10 → 14 ms).
+        let at = pos2((f.x(0) + f.x(1)) / 2.0, f.y(12.0));
+        let moved = |p: Pos2| egui::Event::PointerMoved(p);
+        let (.., text) = run(&ctx, &d, &mut s, false, vec![moved(at)]);
+        let text = text.expect("a readout");
+        assert!(text.starts_with("client → server\n0:1\n"), "{text}");
+        // The view's layer, which export reads, does not have it, in a
+        // frame that shows it.
+        let svg = painted(&ctx, &d, &mut s);
+        assert!(svg.contains(">0:1</tspan>") && !svg.contains("one-way"));
+        assert!(run(&ctx, &d, &mut s, false, vec![]).2.is_some());
+        // Not while dragging, nor in the frame the drag ends, with the
+        // pointer back on the arrow both times.
+        run(
+            &ctx,
+            &d,
+            &mut s,
+            false,
+            vec![moved(at), button(at, true, false)],
+        );
+        let down = at + vec2(0.0, 30.0);
+        run(&ctx, &d, &mut s, false, vec![moved(down)]);
+        let (.., text) = run(&ctx, &d, &mut s, false, vec![moved(at)]);
+        assert_eq!(text, None, "while dragging");
+        let (.., text) = run(&ctx, &d, &mut s, false, vec![button(at, false, false)]);
+        assert_eq!(text, None, "release frame");
+        // The next frame shows it again.
+        assert!(run(&ctx, &d, &mut s, false, vec![]).2.is_some());
+        // Not while an export is pending: a PNG is a screenshot.
+        assert_eq!(run_hover(&ctx, &d, &mut s, false, vec![moved(at)]), None);
+        assert!(run_hover(&ctx, &d, &mut s, true, vec![moved(at)]).is_some());
+    }
+
+    #[test]
+    fn the_zoom_band_stays_in_the_time_area_and_goes_with_its_drag() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let a = area.center();
+        frame_shapes(
+            &ctx,
+            &d,
+            &mut s,
+            true,
+            vec![egui::Event::PointerMoved(a), button(a, true, false)],
+        );
+        // Dragged up into the lane titles: the band stops at the time area.
+        let up = pos2(a.x, area.top() - 15.0);
+        let shapes = frame_shapes(&ctx, &d, &mut s, true, vec![egui::Event::PointerMoved(up)]);
+        let r = band(&shapes, area).expect("a band while dragging");
+        assert_eq!((r.top(), r.bottom()), (area.top(), a.y));
+        // The button comes up while the view is not shown (another tab):
+        // the view never sees the drag stop, and no band is left behind.
+        frame_shapes(&ctx, &d, &mut s, false, vec![button(up, false, false)]);
+        let shapes = frame_shapes(&ctx, &d, &mut s, true, vec![]);
+        assert_eq!(band(&shapes, area), None);
+        let key = data_key(&d).with("box");
+        assert_eq!(ctx.data(|m| m.get_temp::<f32>(key)), None);
+        assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+    }
+
+    #[test]
+    fn with_density_bars_a_click_still_picks_the_nearest_marker_or_packet() {
+        // 1000 sends 0.01 ms apart, a drop at 5.004 ms and a tick at 2.004 ms.
+        let e = Endpoint {
+            start: 0.0,
+            end: 10.0,
+            sent: (0..1000)
+                .map(|i| p(f64::from(i) * 0.01, i, u64::from(i)))
+                .collect(),
+            dropped: vec![Mark {
+                t: 5.004,
+                row: 5000,
+            }],
+            ticks: vec![Mark {
+                t: 2.004,
+                row: 6000,
+            }],
+            tick_names: vec![0],
+            names: vec!["quic:packet_lost".into()],
+            ..Default::default()
+        };
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let (lo, hi) = range(&ctx, &d).unwrap();
+        let f = Frame {
+            rect: area,
+            ..frame(lo, hi)
+        };
+        let mut click = |at: Pos2| {
+            let mut got = None;
+            for events in [
+                vec![egui::Event::PointerMoved(at)],
+                vec![egui::Event::PointerMoved(at), button(at, true, false)],
+                vec![egui::Event::PointerMoved(at), button(at, false, false)],
+                vec![],
+            ] {
+                got = got.or(run(&ctx, &d, &mut s, false, events).1);
+            }
+            got.map(|p| p.event.row)
+        };
+        let x = f.x(0);
+        // On the drop and on the tick: they win over packets a fraction of a
+        // point away.
+        assert_eq!(click(pos2(x, f.y(5.004))), Some(5000));
+        assert_eq!(click(pos2(x, f.y(2.004))), Some(6000));
+        // On the send at 5.1 ms, about 5 points from the drop: the send.
+        assert_eq!(click(pos2(x, f.y(5.1))), Some(510));
     }
 }
