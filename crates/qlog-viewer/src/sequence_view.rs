@@ -149,14 +149,15 @@ impl Frame {
         if !(t0.is_finite() && t1.is_finite()) {
             return None;
         }
-        let (s0, s1) = if t0 == t1 {
+        // At half scale, so that no difference overflows. Two times an ulp
+        // apart can have no difference left: that is a point too.
+        let (h0, d) = (t0 / 2.0, t1 / 2.0 - t0 / 2.0);
+        let (s0, s1) = if t0 == t1 || d == 0.0 {
             if t0 < self.lo || t0 > self.hi {
                 return None;
             }
             (0.0, 1.0)
         } else {
-            // At half scale, so that no difference overflows.
-            let (h0, d) = (t0 / 2.0, t1 / 2.0 - t0 / 2.0);
             let a = (self.lo / 2.0 - h0) / d;
             let b = (self.hi / 2.0 - h0) / d;
             (a.min(b).max(0.0), a.max(b).min(1.0))
@@ -1000,10 +1001,13 @@ pub fn opening(d: &Diagram, theta: f64) -> (f64, f64) {
 /// diagram, so a new diagram opens at its opening range, while a manual
 /// offset keeps the zoom.
 fn data_key(d: &Diagram) -> Id {
-    let lanes = d
-        .lanes
-        .each_ref()
-        .map(|l| l.as_ref().map_or(0, |e| Arc::as_ptr(e) as usize));
+    // The address alone can be reused by another diagram once this one is
+    // dropped: the lane's span tells them apart too.
+    let lanes = d.lanes.each_ref().map(|l| {
+        l.as_ref().map_or((0, 0, 0), |e| {
+            (Arc::as_ptr(e) as usize, e.start.to_bits(), e.end.to_bits())
+        })
+    });
     Id::unique((
         "qlog-viewer sequence range",
         lanes,
@@ -1094,8 +1098,8 @@ pub fn show(
                 let r = Rect::from_x_y_ranges(area.x_range(), y0.min(y)..=y0.max(y));
                 painter.rect_filled(r, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.3));
             }
-            let at = resp
-                .clicked()
+            // The second click of a double-click resets the view instead.
+            let at = (resp.clicked() && !resp.double_clicked())
                 .then(|| resp.interact_pointer_pos())
                 .flatten();
             // The nearest of the arrows, ticks and markers drawn and, with
@@ -1995,6 +1999,38 @@ mod tests {
         run(&ctx, &d, &mut s, false, click(a));
         run(&ctx, &d, &mut s, false, vec![]);
         assert_eq!(range(&ctx, &d), Some((0.0, 20.4)));
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_picks_nothing() {
+        let d = diagram();
+        let mut s = ViewState::default();
+        let (ctx, area) = opened(&d, &mut s);
+        let f = Frame {
+            rect: area,
+            ..frame(0.0, 20.4)
+        };
+        let at = pos2((f.x(0) + f.x(1)) / 2.0, f.y(12.0));
+        let click = || {
+            vec![
+                egui::Event::PointerMoved(at),
+                button(at, true, false),
+                button(at, false, false),
+            ]
+        };
+        let first = run(&ctx, &d, &mut s, false, click()).1;
+        let second = run(&ctx, &d, &mut s, false, click()).1;
+        assert!(first.is_some(), "the first click picks the arrow");
+        assert_eq!(second, None);
+    }
+
+    #[test]
+    fn a_line_between_subnormal_times_is_clipped_to_a_view_starting_at_zero() {
+        let f = frame(0.0, 10.0);
+        assert_eq!(f.clip(0.0, 5e-324), Some((0.0, 1.0)));
+        assert_eq!(f.clip(5e-324, 0.0), Some((0.0, 1.0)));
+        // Outside the view, such a line is still dropped.
+        assert_eq!(frame(1.0, 10.0).clip(0.0, 5e-324), None);
     }
 
     #[test]
