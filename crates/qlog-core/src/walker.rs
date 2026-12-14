@@ -156,6 +156,8 @@ impl<'a> Walker<'a, '_> {
                     }
                 }
                 _ => {
+                    self.peek();
+                    let at = self.pos as u64;
                     let v = match self.value::<Value>() {
                         Ok(v) => v,
                         Err(stop) => return Ok(Err(stop)),
@@ -166,8 +168,19 @@ impl<'a> Walker<'a, '_> {
                             root.file_schema_seen = true;
                         }
                         "serialization_format" => root.serialization_format = Some(v),
-                        "title" => root.parsed.title = v.as_str().map(str::to_owned),
-                        "description" => root.parsed.description = v.as_str().map(str::to_owned),
+                        // main-schema-15 §3, Figure 2: `? title: text`.
+                        "title" | "description" => {
+                            let text = v.as_str().map(str::to_owned);
+                            if text.is_none() {
+                                let w = &mut root.parsed.warnings;
+                                w.add(WarningKind::MalformedRootField, Some(at));
+                            }
+                            if key == "title" {
+                                root.parsed.title = text;
+                            } else {
+                                root.parsed.description = text;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -564,6 +577,20 @@ mod tests {
             r#"{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "APPLICATION/QLOG+JSON"}"#,
         );
         assert!(p.warnings.is_empty());
+    }
+
+    #[test]
+    fn wrong_typed_root_title_and_description_are_warned() {
+        // main-schema-15 §3, Figure 2: `? title: text`, `? description: text`.
+        let p = parsed(&format!(
+            r#"{{{HEADER}, "title": 123, "description": [], "traces": []}}"#
+        ));
+        assert_eq!(p.warnings.count(WarningKind::MalformedRootField), 2);
+        assert_eq!((p.title, p.description), (None, None));
+        let p = parsed(&format!(
+            r#"{{{HEADER}, "title": "t", "description": "d", "traces": []}}"#
+        ));
+        assert_eq!(p.warnings.count(WarningKind::MalformedRootField), 0);
     }
 
     #[test]

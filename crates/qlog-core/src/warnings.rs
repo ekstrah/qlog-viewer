@@ -15,6 +15,8 @@ pub enum WarningKind {
     /// A trace field (`title`, `description`, `vantage_point`, `common_fields`,
     /// `event_schemas`, `events`) has the wrong type; it was treated as absent.
     MalformedTraceField,
+    /// The root `title` or `description` has the wrong type; treated as absent.
+    MalformedRootField,
     /// A `common_fields` entry read by the viewer has the wrong type; ignored.
     MalformedCommonField,
     /// Trace `event_schemas` missing or `[]`.
@@ -75,6 +77,9 @@ impl WarningKind {
                 "traces is not an array, or an entry of it is not an object; skipped"
             }
             Self::MalformedTraceField => "a trace field has the wrong type; treated as absent",
+            Self::MalformedRootField => {
+                "the file's title or description has the wrong type; treated as absent"
+            }
             Self::MalformedCommonField => "a common_fields entry has the wrong type; ignored",
             Self::EventSchemasMissing => "event_schemas is missing or empty",
             Self::EventsMissing => "trace has no events field",
@@ -123,6 +128,7 @@ impl WarningKind {
             Self::SerializationFormat => "main-schema-15 §3",
             Self::MalformedTraces => "main-schema-15 §4",
             Self::MalformedTraceField => "main-schema-15 §4.2, §5.1",
+            Self::MalformedRootField => "main-schema-15 §3, Figure 2",
             Self::MalformedCommonField => "main-schema-15 §7.5",
             Self::EventSchemasMissing => "main-schema-15 §4.2, §5.1",
             Self::EventsMissing => "main-schema-15 §4.2",
@@ -218,6 +224,7 @@ mod tests {
             SerializationFormat,
             MalformedTraces,
             MalformedTraceField,
+            MalformedRootField,
             MalformedCommonField,
             EventSchemasMissing,
             EventsMissing,

@@ -54,7 +54,7 @@ impl<'a> Iterator for Records<'a> {
 
 pub(crate) fn split(b: &[u8], start: usize, progress: &AtomicU64) -> Result<Parsed, FileError> {
     let mut records = Records { b, pos: start }.peekable();
-    let Some((_, header)) = records.next() else {
+    let Some((header_at, header)) = records.next() else {
         return Err(FileError::BadHeader("no records".into()));
     };
     let header: Value =
@@ -76,11 +76,17 @@ pub(crate) fn split(b: &[u8], start: usize, progress: &AtomicU64) -> Result<Pars
         root.get("serialization_format"),
         &mut parsed.warnings,
     );
-    parsed.title = root.get("title").and_then(Value::as_str).map(str::to_owned);
-    parsed.description = root
-        .get("description")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    // main-schema-15 §3, Figure 2: `? title: text`, `? description: text`.
+    let mut text = |key: &str| {
+        let v = root.get(key)?;
+        let text = v.as_str().map(str::to_owned);
+        if text.is_none() {
+            let at = Some(header_at as u64);
+            parsed.warnings.add(WarningKind::MalformedRootField, at);
+        }
+        text
+    };
+    (parsed.title, parsed.description) = (text("title"), text("description"));
     let Some(Value::Object(trace_map)) = root.remove("trace") else {
         return Err(FileError::MissingTrace);
     };
@@ -158,6 +164,17 @@ mod tests {
             TraceEntry::Trace(t) => t,
             TraceEntry::Error(e) => panic!("unexpected TraceError: {e:?}"),
         }
+    }
+
+    #[test]
+    fn wrong_typed_root_title_and_description_are_warned() {
+        // main-schema-15 §3, Figure 2: `? title: text`, `? description: text`.
+        let s = seq(&[&format!(
+            r#"{{{SEQ_HEADER}, "title": 123, "description": [], "trace": {{{SCHEMAS}}}}}"#
+        )]);
+        let p = split_str(&s).unwrap();
+        assert_eq!(p.warnings.count(WarningKind::MalformedRootField), 2);
+        assert_eq!((p.title, p.description), (None, None));
     }
 
     #[test]
