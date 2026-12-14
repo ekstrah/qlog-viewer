@@ -38,11 +38,22 @@ impl PacketNumberSpace {
     }
 }
 
+/// For an optional field the view reads: `#[serde(default, deserialize_with =
+/// "present")]` makes an absent key `None` and an explicit `null` an error,
+/// since `? key: T` allows absence but never null (spec §9.2).
+pub fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 /// RawInfo (main-schema-15 §10, Figure 41); only the fields the views read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct RawInfo {
+    #[serde(default, deserialize_with = "present")]
     pub length: Option<Uint64>,
     pub payload_length: Option<Uint64>,
+    #[serde(default, deserialize_with = "present")]
     pub data: Option<String>,
 }
 

@@ -15,7 +15,7 @@ use crate::LoadedFile;
 use crate::filter;
 use crate::lod::Series;
 use crate::num::Uint64;
-use crate::quic::{AckRange, PacketNumberSpace, RawInfo};
+use crate::quic::{AckRange, PacketNumberSpace, RawInfo, present};
 use crate::trace::Trace;
 use crate::warnings::{WarningKind, Warnings};
 
@@ -123,6 +123,7 @@ struct Event<T> {
 #[derive(Deserialize)]
 struct Header {
     packet_type: String,
+    #[serde(default, deserialize_with = "present")]
     packet_number: Option<Uint64>,
 }
 
@@ -313,15 +314,20 @@ impl<'de> Deserialize<'de> for FrameElem {
 /// missing one is warned, not a parse failure, so the warning can name it.
 #[derive(Deserialize)]
 struct Sent {
+    #[serde(default, deserialize_with = "present")]
     header: Option<Header>,
+    #[serde(default, deserialize_with = "present")]
     raw: Option<RawInfo>,
+    #[serde(default, deserialize_with = "present")]
     is_mtu_probe_packet: Option<bool>,
 }
 
 /// QUICPacketReceived (quic-events-14 §5.6, Figure 15).
 #[derive(Deserialize)]
 struct Received {
+    #[serde(default, deserialize_with = "present")]
     header: Option<Header>,
+    #[serde(default, deserialize_with = "present")]
     frames: Option<Vec<FrameElem>>,
     /// Set by [`parse`] when the event was decoded lossily.
     #[serde(skip)]
@@ -349,27 +355,39 @@ impl Decoded for Received {
 /// QUICPacketsAcked (quic-events-14 §5.9).
 #[derive(Deserialize)]
 struct Acked {
+    #[serde(default, deserialize_with = "present")]
     packet_number_space: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     packet_numbers: Option<Vec<Uint64>>,
 }
 
 /// QUICPacketLost (quic-events-14 §7.4, Figure 38).
 #[derive(Deserialize)]
 struct Lost {
+    #[serde(default, deserialize_with = "present")]
     header: Option<Header>,
+    #[serde(default, deserialize_with = "present")]
     is_mtu_probe_packet: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
     trigger: Option<String>,
 }
 
 /// QUICRecoveryMetricsUpdated (quic-events-14 §7.2): the plotted fields.
 #[derive(Deserialize)]
 struct Metrics {
+    #[serde(default, deserialize_with = "present")]
     min_rtt: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
     smoothed_rtt: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
     latest_rtt: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
     rtt_variance: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
     congestion_window: Option<Uint64>,
+    #[serde(default, deserialize_with = "present")]
     bytes_in_flight: Option<Uint64>,
+    #[serde(default, deserialize_with = "present")]
     ssthresh: Option<Uint64>,
 }
 
@@ -1390,5 +1408,34 @@ mod tests {
             assert_eq!(d.warnings.total(), 1, "{frame}");
             assert_eq!(ys(&d.acked), vec![10.0], "{frame}");
         }
+    }
+
+    #[test]
+    fn explicit_nulls_in_fields_the_view_reads_are_wrong_typed() {
+        // `? key: T` allows absence, never null (spec §9.2).
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packets_acked", "data": {"packet_numbers": null}}"#,
+            r#"{"time": 3, "name": "quic:packets_acked", "data": {"packet_number_space": null, "packet_numbers": [0]}}"#,
+            r#"{"time": 4, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": null}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 3);
+        assert_eq!(d.warnings.total(), 3);
+        assert!(d.acked.is_empty() && d.cwnd.is_empty());
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT"}, "frames": null}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 1);
+        // Absent is still fine.
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packets_acked", "data": {"packet_numbers": [0]}}"#,
+        ]);
+        let d = derive0(&f);
+        assert!(d.warnings.is_empty());
+        assert_eq!(d.acked.len(), 1);
     }
 }
