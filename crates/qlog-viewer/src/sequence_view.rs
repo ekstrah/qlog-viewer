@@ -2779,8 +2779,9 @@ mod tests {
             names: vec!["quic:packet_lost".into()],
             ..Default::default()
         };
-        // Client sends 0..N (server receives them 0.5 us later), server sends
-        // N..2N (client receives them 0.5 us later).
+        // Client sends 0..N (server receives them 1.5 us later: 0.002 i +
+        // 0.001 + 0.0005 - 0.002 i ms), server sends N..2N (client receives
+        // them 0.5 us later).
         let start = std::time::Instant::now();
         let d = Diagram::merged(
             Arc::new(lane(0, u64::from(N), 0.0)),
@@ -2790,13 +2791,16 @@ mod tests {
         let ticks = s.ticks(&d, &on(&["quic:packet_lost"])).clone();
         let build = start.elapsed();
         let big = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1400.0));
+        let theta = d.alignment.unwrap().theta;
         let frames = [
             Frame {
                 rect: big,
+                theta,
                 ..frame(0.0, end)
             },
             Frame {
                 rect: big,
+                theta,
                 ..frame(end * 0.4, end * 0.4 + 0.5)
             },
         ];
@@ -2816,7 +2820,8 @@ mod tests {
             out[1].0.shapes.len()
         );
         assert!(out[0].0.dense && !out[1].0.dense);
-        assert!(out[0].1.is_some() && out[1].1.is_some());
+        assert!(out[0].1.as_deref().is_some_and(|t| t.contains(" sent, ")));
+        assert!(out[1].1.is_some());
         for (_, _, t) in &out {
             assert!(t.as_secs_f64() < 0.016, "a frame took {t:?}");
         }
