@@ -1,20 +1,22 @@
 //! The app shell (spec §6.1): files and traces on the left, the selected
-//! view (Events or Congestion) in the middle, event detail on the right,
-//! warnings at the bottom.
+//! view (Events, Congestion or Sequence) in the middle, event detail on the
+//! right, warnings at the bottom.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use qlog_core::congestion::{self, CongestionData};
+use qlog_core::sequence::{self, Alignment, Diagram, Side};
 use qlog_core::trace::VantagePointType;
 use qlog_core::{LoadedFile, Trace, TraceEntry, Warnings};
 
 use crate::event_list::{self, EventList};
 use crate::loader::{Job, Loading};
+use crate::sequence_view::{self, Pick, Read, ViewState};
 use crate::{congestion_view, export};
 
 enum FileState {
@@ -56,6 +58,7 @@ struct Shot {
 enum Tab {
     Events,
     Congestion,
+    Sequence,
 }
 
 struct FileSlot {
@@ -80,6 +83,34 @@ struct Selection {
     group: Option<u32>,
 }
 
+/// One (trace, group) of an open file: a lane of the sequence diagram.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TraceRef {
+    file: usize,
+    trace: usize,
+    group: u32,
+}
+
+/// The sequence diagram's lanes, `[client, server]` (spec §6.4).
+type Lanes = [Option<TraceRef>; 2];
+
+/// The sequence tab's choices and diagrams (spec §6.4).
+#[derive(Default)]
+struct SequenceTab {
+    /// The selected trace's side when the user picked one; otherwise its
+    /// vantage point decides.
+    side: Option<Side>,
+    /// The (trace, group) on the other lane, for merged mode.
+    partner: Option<TraceRef>,
+    /// Diagrams by lanes, derived when first shown. Closing a file changes
+    /// the file indices, so it clears this.
+    diagrams: HashMap<Lanes, Derived<Diagram>>,
+    view: ViewState,
+    /// The lanes `view` was set up for: another pair starts with no manual
+    /// offset.
+    view_for: Option<Lanes>,
+}
+
 enum Detail {
     None,
     /// Pretty JSON of the event at this index row.
@@ -91,6 +122,15 @@ enum Detail {
     Raw {
         offset: u64,
         text: String,
+    },
+    /// What a click in the sequence diagram picked: one event, or both ends
+    /// of a packet (spec §6.4).
+    Pick {
+        title: String,
+        text: String,
+        /// One of the events is in the selected (trace, group), and the
+        /// event list has it selected (spec §6.1).
+        in_list: bool,
     },
 }
 
@@ -104,8 +144,13 @@ pub struct App {
     shown_row: Option<u32>,
     show_about: bool,
     tab: Tab,
-    /// Where the congestion view was drawn this frame, if it was.
-    view_rect: Option<egui::Rect>,
+    seq: SequenceTab,
+    /// The tick names turned on in the sequence view (spec §6.4): none at
+    /// first, then for the whole session. A name a trace does not have draws
+    /// nothing there.
+    ticks_on: BTreeSet<String>,
+    /// Where a view was drawn this frame, if one was, and its layer.
+    view_rect: Option<(egui::Rect, egui::LayerId)>,
     export: Option<Export>,
     shot: Option<Shot>,
     /// The last export's outcome, shown beside the tabs.
@@ -114,6 +159,9 @@ pub struct App {
 
 /// Height of the scrolling group list under a trace row.
 const GROUP_LIST_HEIGHT: f32 = 240.0;
+
+/// Height of the Ticks menu's list of names, past which it scrolls.
+const TICKS_MENU_HEIGHT: f32 = 300.0;
 
 /// How much raw text a warning's offset link shows.
 const RAW_SNIPPET: usize = 4096;
@@ -128,6 +176,8 @@ impl App {
             shown_row: None,
             show_about: false,
             tab: Tab::Events,
+            seq: SequenceTab::default(),
+            ticks_on: BTreeSet::new(),
             view_rect: None,
             export: None,
             shot: None,
@@ -233,6 +283,8 @@ impl App {
         self.selection = Some(sel);
         self.detail = Detail::None;
         self.shown_row = None;
+        self.seq.side = None;
+        self.seq.partner = None;
         self.list = self
             .selected_trace()
             .map(|(_, t)| EventList::new(t, sel.group));
@@ -317,11 +369,330 @@ impl App {
             return;
         }
         let (rect, clicked) = congestion_view::show(ui, &data);
-        self.view_rect = Some(rect);
+        self.view_rect = Some((rect, congestion_view::layer()));
         if let Some(row) = clicked
             && let Some(list) = &mut self.list
         {
             list.selected = Some(row);
+        }
+    }
+
+    /// A (trace, group) of an open file, if it is loaded and a trace.
+    fn trace_of(&self, r: TraceRef) -> Option<(&Arc<LoadedFile>, &Trace)> {
+        let FileState::Loaded(f) = &self.files.get(r.file)?.state else {
+            return None;
+        };
+        match f.traces.get(r.trace)? {
+            TraceEntry::Trace(t) => Some((f, t)),
+            TraceEntry::Error(_) => None,
+        }
+    }
+
+    /// The sequence diagram's lanes (spec §6.4): the selected (trace, group)
+    /// on its side, the user's pick or else its vantage point, and the
+    /// partner, if any, on the other. `Err` says what the user must do first.
+    fn sequence_lanes(&self) -> Result<Lanes, &'static str> {
+        let sel = self.selection.ok_or("Select a trace on the left.")?;
+        let group = sel.group.ok_or(
+            "The sequence diagram shows one connection: select one group under the trace.",
+        )?;
+        let me = TraceRef {
+            file: sel.file,
+            trace: sel.trace,
+            group,
+        };
+        let (_, t) = self.trace_of(me).ok_or("The trace is not loaded.")?;
+        let side = self
+            .seq
+            .side
+            .or_else(|| sequence::side_of(t.meta.vantage_point.as_ref()))
+            .ok_or("The vantage point does not say whether this trace is the client or the server: pick its side above.")?;
+        let mut lanes = [None, None];
+        lanes[side.lane()] = Some(me);
+        lanes[1 - side.lane()] = self.seq.partner;
+        Ok(lanes)
+    }
+
+    /// The sequence diagram of `lanes`, started in the background the first
+    /// time it is asked for (spec §5.8).
+    fn diagram(&mut self, ctx: &egui::Context, lanes: Lanes) -> Option<&Derived<Diagram>> {
+        let mut inputs = [None, None];
+        for (input, r) in inputs.iter_mut().zip(lanes) {
+            if let Some(r) = r {
+                let (f, _) = self.trace_of(r)?;
+                *input = Some((Arc::clone(f), r.trace, r.group));
+            }
+        }
+        let entry = match self.seq.diagrams.entry(lanes) {
+            Entry::Vacant(v) => {
+                let wake = ctx.clone();
+                let job = Job::spawn(
+                    move || derive_diagram(inputs),
+                    "internal error while deriving the sequence diagram",
+                    move || wake.request_repaint(),
+                );
+                // As for the congestion view: not polled in this call.
+                return Some(&*v.insert(Derived::Running(job)));
+            }
+            Entry::Occupied(o) => o.into_mut(),
+        };
+        if let Derived::Running(job) = entry
+            && let Some(result) = job.poll()
+        {
+            *entry = match result {
+                Ok(d) => Derived::Ready(Arc::new(d)),
+                Err(e) => Derived::Failed(e),
+            };
+            // As for the congestion view: the warnings panel has drawn.
+            ctx.request_repaint();
+        }
+        Some(entry)
+    }
+
+    /// Every other (trace, group) of the open files, for "Merge with", with
+    /// its label and whether it is a suggested pair (spec §6.4); the
+    /// suggested ones first.
+    fn partners(&self, me: TraceRef) -> Vec<(TraceRef, String, bool)> {
+        let Some((_, mine)) = self.trace_of(me) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (fi, slot) in self.files.iter().enumerate() {
+            let FileState::Loaded(f) = &slot.state else {
+                continue;
+            };
+            for (ti, entry) in f.traces.iter().enumerate() {
+                let TraceEntry::Trace(t) = entry else {
+                    continue;
+                };
+                for &g in slot.used_groups.get(ti).map_or(&[][..], Vec::as_slice) {
+                    let r = TraceRef {
+                        file: fi,
+                        trace: ti,
+                        group: g,
+                    };
+                    if r != me {
+                        let suggested = sequence::suggested_pair(mine, me.group, t, g);
+                        out.push((r, lane_label(slot, t, r), suggested));
+                    }
+                }
+            }
+        }
+        out.sort_by_key(|p| !p.2);
+        out
+    }
+
+    /// The side and partner pickers (spec §6.4).
+    fn sequence_bar(&mut self, ui: &mut egui::Ui, me: TraceRef) {
+        let Some((_, t)) = self.trace_of(me) else {
+            return;
+        };
+        let own = sequence::side_of(t.meta.vantage_point.as_ref());
+        let mut side = self.seq.side;
+        let mut partner = self.seq.partner;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("This trace is the");
+            let auto = own.map_or("? (pick one)".to_owned(), |s| {
+                format!("{} (vantage point)", s.name())
+            });
+            let shown = side.map_or(auto.clone(), |s| s.name().to_owned());
+            egui::ComboBox::from_id_salt("sequence side")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut side, None, auto);
+                    ui.selectable_value(&mut side, Some(Side::Client), "client");
+                    ui.selectable_value(&mut side, Some(Side::Server), "server");
+                });
+            ui.label("Merge with");
+            let none = "nothing (one-sided)";
+            let shown = partner
+                .and_then(|r| {
+                    let slot = self.files.get(r.file)?;
+                    Some(lane_label(slot, self.trace_of(r)?.1, r))
+                })
+                .unwrap_or_else(|| none.to_owned());
+            egui::ComboBox::from_id_salt("sequence partner")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut partner, None, none);
+                    for (r, label, suggested) in self.partners(me) {
+                        let text = if suggested {
+                            format!("{label} (suggested)")
+                        } else {
+                            label
+                        };
+                        ui.selectable_value(&mut partner, Some(r), text);
+                    }
+                });
+            let theirs = partner
+                .and_then(|r| self.trace_of(r))
+                .and_then(|(_, t)| sequence::side_of(t.meta.vantage_point.as_ref()));
+            if let Some(note) = side_note(side, own, theirs) {
+                ui.colored_label(ui.visuals().warn_fg_color, note);
+            }
+        });
+        self.seq.side = side;
+        self.seq.partner = partner;
+    }
+
+    /// θ, how it was chosen and the manual offset; the match counts; the
+    /// tick filter (spec §6.4).
+    fn sequence_info(&mut self, ui: &mut egui::Ui, d: &Diagram) {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(a) = d.alignment {
+                ui.label(alignment_text(&a));
+                ui.label("Manual offset");
+                ui.add(
+                    egui::DragValue::new(&mut self.seq.view.manual_ms)
+                        .speed(0.01)
+                        .range(-1e9..=1e9)
+                        .suffix(" ms"),
+                );
+            }
+            ticks_menu(ui, &tick_names(d), &mut self.ticks_on);
+        });
+        if d.is_merged() {
+            for (dir, s) in ["client → server", "server → client"].iter().zip(d.stats) {
+                ui.label(format!(
+                    "{dir}: {} matched, {} never received ({} declared lost), {} received without a send, {} duplicate receives, {} without a packet number",
+                    s.matched, s.unreceived, s.lost, s.unsent, s.duplicates, s.unkeyed
+                ));
+            }
+        }
+    }
+
+    fn sequence_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(sel) = self.selection
+            && let Some(group) = sel.group
+        {
+            let me = TraceRef {
+                file: sel.file,
+                trace: sel.trace,
+                group,
+            };
+            self.sequence_bar(ui, me);
+        }
+        let lanes = match self.sequence_lanes() {
+            Ok(l) => l,
+            Err(msg) => {
+                ui.label(msg);
+                return;
+            }
+        };
+        if self.seq.view_for != Some(lanes) {
+            self.seq.view = ViewState::default();
+            self.seq.view_for = Some(lanes);
+        }
+        let d = match self.diagram(ui.ctx(), lanes) {
+            None => return,
+            Some(Derived::Running(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Deriving the sequence diagram…");
+                });
+                return;
+            }
+            Some(Derived::Failed(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                return;
+            }
+            Some(Derived::Ready(d)) => Arc::clone(d),
+        };
+        self.sequence_info(ui, &d);
+        let files = lanes.map(|r| r.and_then(|r| Some((Arc::clone(self.trace_of(r)?.0), r))));
+        let titles = [0, 1].map(|lane| {
+            let side = if lane == 0 { "client" } else { "server" };
+            lanes[lane]
+                .and_then(|r| self.trace_of(r))
+                .map(|(_, t)| format!("{side}: {}", trace_title(t, lanes[lane])))
+                .unwrap_or_default()
+        });
+        let mut read = |lane: usize, row: u32, what: Read| {
+            let (f, r) = files.get(lane)?.as_ref()?;
+            let TraceEntry::Trace(t) = f.traces.get(r.trace)? else {
+                return None;
+            };
+            let row = row as usize;
+            match what {
+                Read::Label => sequence::label(f.event_bytes(t, row)),
+                Read::Trigger => sequence::trigger(f.event_bytes(t, row)),
+                Read::PathId => (row < t.events.len())
+                    .then(|| t.events.path_id(row))
+                    .flatten()
+                    .map(|p| p.to_string()),
+            }
+        };
+        let hover = !self.export_pending();
+        let (rect, picked, _) = sequence_view::show(
+            ui,
+            &d,
+            &mut self.seq.view,
+            &self.ticks_on,
+            [&titles[0], &titles[1]],
+            hover,
+            &mut read,
+        );
+        self.view_rect = Some((rect, sequence_view::layer()));
+        if let Some(p) = picked {
+            self.show_pick(lanes, p);
+        }
+    }
+
+    /// A pick in the sequence diagram: the JSON of the event and of the
+    /// packet's other end in the detail panel (spec §6.4), and the event in
+    /// the selected trace selected in the event list.
+    fn show_pick(&mut self, lanes: Lanes, p: Pick) {
+        let mut text = String::new();
+        let mut title = Vec::new();
+        for e in std::iter::once(p.event).chain(p.far) {
+            let Some(r) = lanes.get(e.lane).copied().flatten() else {
+                continue;
+            };
+            let Some((f, t)) = self.trace_of(r) else {
+                continue;
+            };
+            let side = if e.lane == 0 { "client" } else { "server" };
+            title.push(format!("{side} row {}", e.row));
+            text.push_str(&format!("// {side}, row {}\n", e.row));
+            text.push_str(&qlog_core::detail::pretty(f.event_bytes(t, e.row as usize)));
+            text.push_str("\n\n");
+        }
+        // The lane of the selected (trace, group). Two groups of one trace
+        // can be merged, so the group counts too; with "All groups" selected
+        // there is no diagram.
+        let own = self.selection.and_then(|s| {
+            let me = TraceRef {
+                file: s.file,
+                trace: s.trace,
+                group: s.group?,
+            };
+            lanes.iter().position(|l| *l == Some(me))
+        });
+        let row = std::iter::once(p.event)
+            .chain(p.far)
+            .find(|e| Some(e.lane) == own)
+            .map(|e| e.row);
+        if let (Some(row), Some(list)) = (row, &mut self.list) {
+            list.selected = Some(row);
+        }
+        // So that the detail panel keeps the pick rather than rebuilding the
+        // selected row alone.
+        self.shown_row = self.list.as_ref().and_then(|l| l.selected);
+        self.detail = Detail::Pick {
+            title: title.join(" ↔ "),
+            text,
+            in_list: row.is_some(),
+        };
+    }
+
+    /// The row "Show in event list" jumps to: the selected row, when the
+    /// detail panel shows it (spec §6.1).
+    fn list_jump(&self) -> Option<u32> {
+        match self.detail {
+            Detail::Event { .. } | Detail::Pick { in_list: true, .. } => {
+                self.list.as_ref()?.selected
+            }
+            _ => None,
         }
     }
 
@@ -402,14 +773,21 @@ impl App {
             }
         });
         if let Some(fi) = close {
-            self.files.remove(fi);
-            self.selection = None;
-            self.list = None;
-            self.detail = Detail::None;
-            self.shown_row = None;
+            self.close_file(fi);
         } else if let Some(sel) = clicked {
             self.select(sel);
         }
+    }
+
+    /// Closes file `fi`: the selection and the Sequence tab start over, and
+    /// the tick names turned on stay (decision 21).
+    fn close_file(&mut self, fi: usize) {
+        self.files.remove(fi);
+        self.seq = SequenceTab::default();
+        self.selection = None;
+        self.list = None;
+        self.detail = Detail::None;
+        self.shown_row = None;
     }
 
     /// One trace row, with its groups as children when it has more than one.
@@ -551,6 +929,24 @@ impl App {
                         open_at = Some((sel.file, off));
                     }
                 }
+                // Warnings the sequence diagram found: each lane's in its own
+                // file, then the clock alignment's (spec §9.2).
+                if let Ok(lanes) = self.sequence_lanes()
+                    && let Some(Derived::Ready(d)) = self.seq.diagrams.get(&lanes)
+                {
+                    for ((e, r), side) in d.lanes.iter().zip(lanes).zip(["client", "server"]) {
+                        let (Some(e), Some(r)) = (e, r) else {
+                            continue;
+                        };
+                        any |= !e.warnings.is_empty();
+                        let scope = format!("sequence {side}");
+                        if let Some(off) = warning_rows(ui, &scope, &e.warnings) {
+                            open_at = Some((r.file, off));
+                        }
+                    }
+                    any |= !d.warnings.is_empty();
+                    warning_rows(ui, "clock", &d.warnings);
+                }
             }
             if !any {
                 ui.label("None.");
@@ -583,6 +979,7 @@ impl App {
             }
             Detail::Event { row, text } => (format!("Event (row {row})"), text.as_str()),
             Detail::Raw { offset, text } => (format!("Raw text at byte {offset}"), text.as_str()),
+            Detail::Pick { title, text, .. } => (title.clone(), text.as_str()),
         };
         let mut show = false;
         ui.horizontal(|ui| {
@@ -590,9 +987,7 @@ impl App {
             if ui.small_button("Copy").clicked() {
                 ui.ctx().copy_text(text.to_owned());
             }
-            if matches!(self.detail, Detail::Event { .. })
-                && ui.small_button("Show in event list").clicked()
-            {
+            if self.list_jump().is_some() && ui.small_button("Show in event list").clicked() {
                 show = true;
             }
         });
@@ -621,15 +1016,21 @@ impl App {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Events, "Events");
             ui.selectable_value(&mut self.tab, Tab::Congestion, "Congestion");
-            if self.tab == Tab::Congestion {
+            ui.selectable_value(&mut self.tab, Tab::Sequence, "Sequence");
+            if self.tab != Tab::Events {
+                let name = if self.tab == Tab::Sequence {
+                    "sequence"
+                } else {
+                    "congestion"
+                };
                 ui.separator();
                 if ui.button("Export PNG…").clicked()
-                    && let Some(path) = save_dialog("PNG image", "png")
+                    && let Some(path) = save_dialog("PNG image", "png", name)
                 {
                     self.export = Some(Export::Png { path, wait: true });
                 }
                 if ui.button("Export SVG…").clicked()
-                    && let Some(path) = save_dialog("SVG image", "svg")
+                    && let Some(path) = save_dialog("SVG image", "svg", name)
                 {
                     self.export = Some(Export::Svg(path));
                 }
@@ -639,9 +1040,10 @@ impl App {
             }
         });
         ui.separator();
-        if self.tab == Tab::Congestion {
-            self.congestion_ui(ui);
-            return;
+        match self.tab {
+            Tab::Congestion => return self.congestion_ui(ui),
+            Tab::Sequence => return self.sequence_ui(ui),
+            Tab::Events => {}
         }
         let FileState::Loaded(file) = &self.files[sel.file].state else {
             return;
@@ -652,6 +1054,12 @@ impl App {
         if let Some(list) = &mut self.list {
             list.ui(ui, file, t);
         }
+    }
+
+    /// An export asked for and not written yet: the hover readout stays
+    /// off meanwhile, so that a PNG screenshot never has it (decision 22).
+    fn export_pending(&self) -> bool {
+        self.export.is_some() || self.shot.is_some()
     }
 
     /// Runs at the end of each frame (spec §8). SVG reads the view's layer
@@ -671,9 +1079,9 @@ impl App {
             );
             self.shot = None;
         }
-        let Some(rect) = self.view_rect else {
+        let Some((rect, layer)) = self.view_rect else {
             if self.export.take().is_some() {
-                self.status = Some("Nothing exported: the congestion view is not shown.".into());
+                self.status = Some("Nothing exported: the view is not shown.".into());
             }
             return;
         };
@@ -681,7 +1089,7 @@ impl App {
             None => {}
             Some(Export::Svg(path)) => {
                 let shapes = ctx.graphics(|g| {
-                    g.get(congestion_view::layer())
+                    g.get(layer)
                         .map(|l| l.all_entries().cloned().collect::<Vec<_>>())
                         .unwrap_or_default()
                 });
@@ -730,13 +1138,147 @@ impl App {
     }
 }
 
-/// A save dialog for one file type (spec §8).
-fn save_dialog(kind: &str, ext: &str) -> Option<PathBuf> {
+/// A save dialog for one file type (spec §8), suggesting `name.ext`.
+fn save_dialog(kind: &str, ext: &str, name: &str) -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title(format!("Export {kind}"))
         .add_filter(kind, &[ext])
-        .set_file_name(format!("congestion.{ext}"))
+        .set_file_name(format!("{name}.{ext}"))
         .save_file()
+}
+
+/// The names the Ticks menu lists for `d` (decision 19): every event name of
+/// its traces but the four packet events, which are arrows and markers.
+fn tick_names(d: &Diagram) -> BTreeSet<&str> {
+    let packets = [
+        "quic:packet_sent",
+        "quic:packet_received",
+        "quic:packet_dropped",
+        "quic:packet_buffered",
+    ];
+    d.lanes
+        .iter()
+        .flatten()
+        .flat_map(|e| &e.names)
+        .map(String::as_str)
+        .filter(|n| !packets.contains(n))
+        .collect()
+}
+
+/// The Ticks menu (decision 19): **All**, **None** and a checkbox for each
+/// of `names`, which turn names on or off in `on`. It stays open until a
+/// click outside it, so that several names can be checked, and the names
+/// scroll past [`TICKS_MENU_HEIGHT`]. Returns the menu's button and, while
+/// the menu is open, where each name's checkbox is.
+fn ticks_menu(
+    ui: &mut egui::Ui,
+    names: &BTreeSet<&str>,
+    on: &mut BTreeSet<String>,
+) -> (egui::Response, Option<Vec<egui::Rect>>) {
+    use egui::containers::menu::{MenuButton, MenuConfig};
+    let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let (button, menu) = MenuButton::new("Ticks").config(config).ui(ui, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("All").clicked() {
+                turn_all(on, names, true);
+            }
+            if ui.button("None").clicked() {
+                turn_all(on, names, false);
+            }
+        });
+        egui::ScrollArea::vertical()
+            .max_height(TICKS_MENU_HEIGHT)
+            .show(ui, |ui| {
+                let mut boxes = Vec::new();
+                for &name in names {
+                    let mut checked = on.contains(name);
+                    let r = ui.checkbox(&mut checked, name);
+                    if r.changed() {
+                        turn_all(on, &BTreeSet::from([name]), checked);
+                    }
+                    boxes.push(r.rect);
+                }
+                boxes
+            })
+            .inner
+    });
+    (button, menu.map(|m| m.inner))
+}
+
+/// Turns the tick names `names` on or off in `on`; other names stay as they
+/// are.
+fn turn_all(on: &mut BTreeSet<String>, names: &BTreeSet<&str>, show: bool) {
+    for &n in names {
+        if show {
+            on.insert(n.to_owned());
+        } else {
+            on.remove(n);
+        }
+    }
+}
+
+/// The sequence diagram of the lanes' (file, trace, group)s (spec §6.4), in
+/// a background job.
+fn derive_diagram(lanes: [Option<(Arc<LoadedFile>, usize, u32)>; 2]) -> Result<Diagram, String> {
+    let [client, server] = lanes.map(|lane| {
+        lane.map(|(f, ti, g)| match f.traces.get(ti) {
+            Some(TraceEntry::Trace(t)) => Ok(Arc::new(sequence::derive_endpoint(&f, t, g))),
+            _ => Err("not a trace".to_owned()),
+        })
+        .transpose()
+    });
+    match (client?, server?) {
+        (Some(c), Some(s)) => Ok(Diagram::merged(c, s)),
+        (Some(c), None) => Ok(Diagram::one_sided(c, Side::Client)),
+        (None, Some(s)) => Ok(Diagram::one_sided(s, Side::Server)),
+        (None, None) => Err("no trace selected".to_owned()),
+    }
+}
+
+/// θ and how it was chosen (spec §6.4), for the line above the diagram.
+fn alignment_text(a: &Alignment) -> String {
+    let bound = |v: Option<f64>| v.map_or("none".to_owned(), |v| format!("{v:.3}"));
+    format!(
+        "θ = {:.3} ms: {}. Feasible range [{}, {}] ms.",
+        a.theta,
+        a.method.describe(),
+        bound(a.theta_min),
+        bound(a.theta_max)
+    )
+}
+
+/// A trace's title, or "trace N".
+fn trace_title(t: &Trace, r: Option<TraceRef>) -> String {
+    t.meta
+        .title
+        .clone()
+        .unwrap_or_else(|| format!("trace {}", r.map_or(0, |r| r.trace) + 1))
+}
+
+/// What the bar says when the partner, drawn on the other lane, names the
+/// same side as the selected trace: the user's `side` if set, else its own
+/// vantage point.
+fn side_note(side: Option<Side>, own: Option<Side>, theirs: Option<Side>) -> Option<String> {
+    match (side, own, theirs) {
+        (Some(m), _, Some(p)) if m == p => Some(format!(
+            "This trace is set to {0}, and the partner's vantage point says {0} too.",
+            m.name()
+        )),
+        (None, Some(m), Some(p)) if m == p => {
+            Some(format!("Both vantage points say {}.", m.name()))
+        }
+        _ => None,
+    }
+}
+
+/// A (trace, group) for the "Merge with" list: file, trace and group.
+fn lane_label(slot: &FileSlot, t: &Trace, r: TraceRef) -> String {
+    format!(
+        "{} · {} · {}",
+        file_label(slot),
+        trace_title(t, Some(r)),
+        event_list::group_name(t, r.group)
+    )
 }
 
 /// The path that identifies a file, so the same file opened by two paths is
@@ -858,6 +1400,26 @@ mod tests {
         assert_eq!(trace_default_group(&[3]), Some(0));
         assert_eq!(trace_default_group(&[0, 0]), Some(0));
         assert_eq!(trace_default_group(&[]), Some(0));
+    }
+
+    #[test]
+    fn the_side_note_tells_a_vantage_point_from_the_users_choice() {
+        let (c, s) = (Some(Side::Client), Some(Side::Server));
+        // Both vantage points name the same side.
+        assert_eq!(
+            side_note(None, s, s).as_deref(),
+            Some("Both vantage points say server.")
+        );
+        // Opposite vantage points: nothing to say.
+        assert_eq!(side_note(None, c, s), None);
+        // The user put a client trace on the server lane, and the partner
+        // says server: only the partner's vantage point says server.
+        assert_eq!(
+            side_note(s, c, s).as_deref(),
+            Some("This trace is set to server, and the partner's vantage point says server too.")
+        );
+        // The user's choice and the partner differ: nothing to say.
+        assert_eq!(side_note(c, s, s), None);
     }
 
     #[test]
@@ -1104,7 +1666,7 @@ mod tests {
         frame(&mut app);
         assert_eq!(
             app.status.as_deref(),
-            Some("Nothing exported: the congestion view is not shown.")
+            Some("Nothing exported: the view is not shown.")
         );
         assert!(app.export.is_none());
         assert!(!out.exists());
@@ -1118,5 +1680,378 @@ mod tests {
         frame(&mut app);
         assert!(!out.exists());
         let _ = std::fs::remove_file(&out);
+    }
+
+    /// An app with `paths` open and loaded, the first file focused.
+    fn loaded(ctx: &egui::Context, paths: Vec<PathBuf>) -> App {
+        let mut app = App::new(ctx, paths);
+        let start = std::time::Instant::now();
+        while !app
+            .files
+            .iter()
+            .all(|f| matches!(f.state, FileState::Loaded(_)))
+        {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            app.poll_loaders(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.focus(0);
+        app
+    }
+
+    fn ready_diagram(app: &mut App, ctx: &egui::Context, lanes: Lanes) -> Arc<Diagram> {
+        let start = std::time::Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            match app.diagram(ctx, lanes) {
+                Some(Derived::Ready(d)) => return Arc::clone(d),
+                Some(Derived::Failed(e)) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_picoquic_pair_is_suggested_and_merged_in_the_background() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/picoquic/single-path");
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![dir.join("client.qlog"), dir.join("server.qlog")]);
+        let client = TraceRef {
+            file: 0,
+            trace: 0,
+            group: 0,
+        };
+        let server = TraceRef { file: 1, ..client };
+        // The client trace alone: one-sided, on the client lane.
+        assert_eq!(app.sequence_lanes(), Ok([Some(client), None]));
+        // The server trace is the one suggestion: default groups on both,
+        // client and server vantage points.
+        let partners = app.partners(client);
+        assert_eq!(partners.len(), 1);
+        assert_eq!((partners[0].0, partners[0].2), (server, true));
+        assert_eq!(
+            partners[0].1,
+            "server.qlog · picoquic-server qlog · (no group_id)"
+        );
+        app.seq.partner = Some(server);
+        let lanes = app.sequence_lanes().unwrap();
+        assert_eq!(lanes, [Some(client), Some(server)]);
+        let d = ready_diagram(&mut app, &ctx, lanes);
+        let a = d.alignment.unwrap();
+        assert_eq!(a.method, sequence::Method::Epoch);
+        assert!((a.theta + 5.505).abs() < 1e-9, "{a:?}");
+        assert_eq!([d.stats[0].matched, d.stats[1].matched], [19, 151]);
+        // Cached: asked again, the same diagram.
+        assert!(Arc::ptr_eq(&d, &ready_diagram(&mut app, &ctx, lanes)));
+        // The user can put the client trace on the server lane.
+        app.seq.side = Some(Side::Server);
+        assert_eq!(app.sequence_lanes(), Ok([Some(server), Some(client)]));
+        // Another selection starts over: one-sided, sides from vantage points.
+        app.select(Selection {
+            file: 1,
+            trace: 0,
+            group: Some(0),
+        });
+        assert_eq!(app.sequence_lanes(), Ok([None, Some(server)]));
+    }
+
+    #[test]
+    fn a_pick_shows_both_ends_and_can_jump_to_its_row_in_the_event_list() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/picoquic/single-path");
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![dir.join("client.qlog"), dir.join("server.qlog")]);
+        let client = TraceRef {
+            file: 0,
+            trace: 0,
+            group: 0,
+        };
+        app.seq.partner = Some(TraceRef { file: 1, ..client });
+        let lanes = app.sequence_lanes().unwrap();
+        let d = ready_diagram(&mut app, &ctx, lanes);
+        // The first server → client packet: anchored on the server lane.
+        let a = d.arrows[1][0];
+        let far = a.far.unwrap();
+        let ev = |lane, row| sequence_view::EventRef { lane, row };
+        app.show_pick(
+            lanes,
+            Pick {
+                event: ev(1, a.row),
+                far: Some(ev(0, far.row)),
+            },
+        );
+        let Detail::Pick { title, text, .. } = &app.detail else {
+            panic!("no pick shown")
+        };
+        assert_eq!(
+            title,
+            &format!("server row {} ↔ client row {}", a.row, far.row)
+        );
+        assert!(text.contains("quic:packet_sent") && text.contains("quic:packet_received"));
+        // The client end is in the selected trace: the event list selects it,
+        // and the detail panel does not rebuild it over the pick.
+        let selected = app.list.as_ref().and_then(|l| l.selected);
+        assert_eq!(selected, Some(far.row));
+        assert_eq!(row_to_show(selected, app.shown_row), None);
+        // "Show in event list" goes to that row.
+        assert_eq!(app.list_jump(), Some(far.row));
+        // A server event alone is not in the selected trace: no jump, even
+        // though the event list still has a row selected.
+        app.show_pick(
+            lanes,
+            Pick {
+                event: ev(1, a.row),
+                far: None,
+            },
+        );
+        assert!(matches!(app.detail, Detail::Pick { in_list: false, .. }));
+        assert_eq!(app.list_jump(), None);
+    }
+
+    #[test]
+    fn merging_two_groups_of_one_trace_selects_the_row_of_the_selected_group() {
+        let dir = std::env::temp_dir().join(format!(
+            "qlog-viewer-{}-two_groups_of_one_trace",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("groups.qlog");
+        // One trace, no vantage point; group "a" sends 1-RTT #1 (row 0) and
+        // group "b" receives it (row 1).
+        std::fs::write(
+            &path,
+            r#"{"file_schema":"urn:ietf:params:qlog:file:contained","serialization_format":"application/qlog+json","traces":[{"events":[
+{"time":1,"name":"quic:packet_sent","group_id":"a","data":{"header":{"packet_type":"1RTT","packet_number":1}}},
+{"time":2,"name":"quic:packet_received","group_id":"b","data":{"header":{"packet_type":"1RTT","packet_number":1}}}]}]}"#,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![path]);
+        let [a, b] = app.files[0].used_groups[0][..] else {
+            panic!("two groups expected")
+        };
+        // Group "b" selected, on the server lane; group "a" is the client.
+        app.select(Selection {
+            file: 0,
+            trace: 0,
+            group: Some(b),
+        });
+        app.seq.side = Some(Side::Server);
+        let client = TraceRef {
+            file: 0,
+            trace: 0,
+            group: a,
+        };
+        app.seq.partner = Some(client);
+        let lanes = app.sequence_lanes().unwrap();
+        assert_eq!(lanes, [Some(client), Some(TraceRef { group: b, ..client })]);
+        let d = ready_diagram(&mut app, &ctx, lanes);
+        assert_eq!(d.stats[0].matched, 1);
+        let ev = |lane, row| sequence_view::EventRef { lane, row };
+        app.show_pick(
+            lanes,
+            Pick {
+                event: ev(0, 0),
+                far: Some(ev(1, 1)),
+            },
+        );
+        // The receive, in group "b", not the send in group "a".
+        assert_eq!(app.list.as_ref().and_then(|l| l.selected), Some(1));
+        assert_eq!(app.list_jump(), Some(1));
+        drop(app); // release the file mapping before deleting the file
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ticks_start_off_and_the_names_turned_on_last_the_session() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/picoquic/single-path");
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![dir.join("client.qlog"), dir.join("server.qlog")]);
+        app.tab = Tab::Sequence;
+        let frame = |app: &mut App| {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.central_ui(ui));
+            });
+            full.textures_delta.clear();
+        };
+        assert!(app.ticks_on.is_empty());
+        let lanes = app.sequence_lanes().unwrap();
+        let d = ready_diagram(&mut app, &ctx, lanes);
+        frame(&mut app);
+        assert_eq!(app.seq.view_for, Some(lanes));
+        // The menu lists the client's names but the packet events.
+        let names = tick_names(&d);
+        assert!(names.contains("quic:recovery_metrics_updated") && names.contains("loglevel:info"));
+        assert!(!names.contains("quic:packet_sent") && !names.contains("quic:packet_received"));
+        // All, then one more name that only another trace might have.
+        turn_all(&mut app.ticks_on, &names, true);
+        app.ticks_on.insert("x:elsewhere".into());
+        let on = app.ticks_on.clone();
+        assert_eq!(on.len(), names.len() + 1);
+        // Another selection is a new lanes pair: the view starts over, the
+        // names turned on stay on.
+        app.select(Selection {
+            file: 1,
+            trace: 0,
+            group: Some(0),
+        });
+        let server = app.sequence_lanes().unwrap();
+        ready_diagram(&mut app, &ctx, server);
+        frame(&mut app);
+        assert_eq!(app.seq.view_for, Some(server));
+        assert_eq!(app.ticks_on, on);
+        // Closing a file resets the tab, not the names turned on.
+        app.close_file(1);
+        assert_eq!((app.files.len(), app.seq.view_for), (1, None));
+        assert_eq!(app.ticks_on, on);
+        // None turns off this diagram's names only.
+        turn_all(&mut app.ticks_on, &names, false);
+        assert_eq!(app.ticks_on, BTreeSet::from(["x:elsewhere".to_owned()]));
+    }
+
+    #[test]
+    fn the_ticks_menu_stays_open_while_names_are_checked() {
+        let ctx = egui::Context::default();
+        let names = BTreeSet::from(["a:x", "b:y", "c:z"]);
+        let mut on = BTreeSet::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                events,
+                ..Default::default()
+            };
+            let mut got = None;
+            let mut full = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let (button, boxes) = ticks_menu(ui, &names, &mut on);
+                    got = Some((button.rect.center(), boxes));
+                });
+            });
+            full.textures_delta.clear();
+            got.unwrap()
+        };
+        // The two frames of a click at `at`: press, then release.
+        let click = |at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            [
+                vec![egui::Event::PointerMoved(at), button(true)],
+                vec![button(false)],
+            ]
+        };
+        let (at, boxes) = frame(vec![]);
+        assert_eq!(boxes, None);
+        for events in click(at) {
+            frame(events);
+        }
+        let boxes = frame(vec![]).1.expect("the menu opens");
+        assert_eq!(boxes.len(), 3);
+        // Two names checked one after the other: the menu stays open.
+        for events in click(boxes[1].center()) {
+            frame(events);
+        }
+        let boxes = frame(vec![]).1.expect("open after one name");
+        for events in click(boxes[2].center()) {
+            frame(events);
+        }
+        frame(vec![]).1.expect("open after two names");
+        drop(frame);
+        assert_eq!(on, BTreeSet::from(["b:y".to_owned(), "c:z".to_owned()]));
+    }
+
+    #[test]
+    fn a_new_sequence_job_is_running_until_a_later_call() {
+        // A job without lanes fails at once: its result can be sent before
+        // the call that starts it returns. As for the congestion view, that
+        // call still reports it running, and a later call picks the result
+        // up. One job at a time, so at most one worker thread is alive.
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, vec![]);
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            app.seq.diagrams.clear();
+            let started = app.diagram(&ctx, [None, None]);
+            assert!(matches!(started, Some(Derived::Running(_))));
+            while !matches!(app.diagram(&ctx, [None, None]), Some(Derived::Failed(_))) {
+                assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    #[test]
+    fn svg_export_writes_the_sequence_view() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        let out = std::env::temp_dir().join(format!(
+            "qlog-viewer-{}-sequence_export.svg",
+            std::process::id()
+        ));
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![fixture]);
+        // A server trace alone.
+        let lanes = app.sequence_lanes().unwrap();
+        assert!(lanes[0].is_none() && lanes[1].is_some());
+        ready_diagram(&mut app, &ctx, lanes);
+        app.tab = Tab::Sequence;
+        app.export = Some(Export::Svg(out.clone()));
+        let frame = |app: &mut App| {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                app.view_rect = None;
+                egui::CentralPanel::default().show(ui, |ui| app.central_ui(ui));
+                app.finish_export(ui.ctx());
+            });
+            full.textures_delta.clear();
+        };
+        frame(&mut app);
+        frame(&mut app);
+        assert!(app.export.is_none());
+        let svg = std::fs::read_to_string(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        assert!(svg.contains(">one-sided</tspan>"), "not the sequence view");
+        assert!(svg.contains(">server: congestion</tspan>"));
+    }
+
+    #[test]
+    fn the_hover_readout_is_off_until_a_png_export_is_written() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![fixture]);
+        let lanes = app.sequence_lanes().unwrap();
+        ready_diagram(&mut app, &ctx, lanes);
+        app.tab = Tab::Sequence;
+        assert!(!app.export_pending());
+        app.export = Some(Export::Png {
+            path: std::env::temp_dir().join("never-written.png"),
+            wait: true,
+        });
+        let frame = |app: &mut App| {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                app.view_rect = None;
+                egui::CentralPanel::default().show(ui, |ui| app.central_ui(ui));
+                app.finish_export(ui.ctx());
+            });
+            full.textures_delta.clear();
+        };
+        // The frame that waits, then the one that asks for the screenshot,
+        // then the frames until it arrives: off in each.
+        for _ in 0..3 {
+            frame(&mut app);
+            assert!(app.export_pending());
+        }
+        assert!(app.export.is_none() && app.shot.is_some());
+        app.shot = None;
+        assert!(!app.export_pending());
     }
 }
