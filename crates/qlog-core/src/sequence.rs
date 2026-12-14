@@ -638,6 +638,7 @@ pub fn label(event: &[u8]) -> Option<String> {
 /// (spec §6.4), whether or not the draft lists it. None when it is absent or
 /// not a string, or when the event does not parse.
 pub fn trigger(event: &[u8]) -> Option<String> {
+    /// An event (main-schema-15 §7, Figure 14); only its data's trigger is read.
     #[derive(Deserialize)]
     struct Event {
         data: Option<WithTrigger>,
