@@ -446,15 +446,10 @@ fn edge_congestion_view() {
     assert!(d.lost.is_empty());
     assert_eq!(d.lost_mtu.pts, vec![[12.0, 4204.0]]);
     assert_eq!(d.unplaced_losses, 1);
-    assert_eq!(
-        d.cwnd.pts,
-        vec![
-            [5.0, 12000.0],
-            [14.0, 12000.0],
-            [14.0, 6000.0],
-            [14.0, 6000.0]
-        ]
-    );
+    // The view ends at 12, the last packet; the update at 14 and the state
+    // change at 14 come after it and are not drawn (spec §6.3).
+    assert_eq!(d.cwnd.pts, vec![[5.0, 12000.0], [12.0, 12000.0]]);
+    assert_eq!(d.bytes_in_flight.pts, vec![[5.0, 4200.0], [12.0, 4200.0]]);
     assert_eq!(
         d.ssthresh.pts,
         vec![[5.0, u64::MAX as f64], [12.0, u64::MAX as f64]]
@@ -465,8 +460,5 @@ fn edge_congestion_view() {
         .iter()
         .map(|s| (s.start_ms, s.end_ms, s.state.as_str()))
         .collect();
-    assert_eq!(
-        states,
-        vec![(6.0, 14.0, "slow_start"), (14.0, 14.0, "recovery")]
-    );
+    assert_eq!(states, vec![(6.0, 12.0, "slow_start")]);
 }

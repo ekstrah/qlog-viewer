@@ -704,6 +704,33 @@ mod view_tests {
     }
 
     #[test]
+    fn a_metric_logged_after_the_last_packet_does_not_stretch_the_y_axis() {
+        let events = |late: &str| {
+            format!(
+                r#"{{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [{{"event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [
+                {{"time": 0, "name": "quic:packet_sent", "data": {{"header": {{"packet_type": "1RTT", "packet_number": 0}}, "raw": {{"length": 10}}}}}},
+                {{"time": 1, "name": "quic:recovery_metrics_updated", "data": {{"congestion_window": 10000}}}},
+                {{"time": 5, "name": "quic:packet_sent", "data": {{"header": {{"packet_type": "1RTT", "packet_number": 1}}, "raw": {{"length": 10}}}}}}
+                {late}]}}]}}"#
+            )
+        };
+        let derive = |late: &str| {
+            let f = qlog_core::load_bytes(events(late).into_bytes()).unwrap();
+            let TraceEntry::Trace(t) = &f.traces[0] else {
+                panic!("TraceError")
+            };
+            qlog_core::congestion::derive(&f, t, 0)
+        };
+        let plain = derive("");
+        let late = derive(
+            r#", {"time": 9, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 500000}}"#,
+        );
+        let y = opening_y(&plain, "congestion window");
+        assert!((y[1] - 10_500.0).abs() < 1.0, "{y:?}");
+        assert_eq!(opening_y(&late, "congestion window"), y);
+    }
+
+    #[test]
     fn the_window_plot_opens_on_cwnd_and_bytes_in_flight_not_ssthresh() {
         let mut d = data();
         d.cwnd = series(&[10_000.0, 100_000.0]);

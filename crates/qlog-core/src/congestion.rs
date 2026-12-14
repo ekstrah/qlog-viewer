@@ -618,6 +618,11 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
     each::<Metrics>(file, trace, rows_of(Kind::Metrics), |row, p| match p {
         Parsed::Ok(m) => {
             let x = x_of(row);
+            // Later updates stay in the Events tab (spec §6.3): the last value
+            // up to the view's end holds until the end.
+            if x > d.end_ms {
+                return;
+            }
             let uint = |v: Option<Uint64>| v.map(|n| n.0 as f64);
             let values = [
                 uint(m.congestion_window),
@@ -653,10 +658,11 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
     // Pass 2d: congestion states, as bands.
     let mut states: Vec<StateBand> = Vec::new();
     each::<State>(file, trace, rows_of(Kind::State), |row, p| match p {
+        // A state change after the view's end is not drawn (spec §6.3).
+        Parsed::Ok(_) if x_of(row) > d.end_ms => {}
         Parsed::Ok(s) => states.push(StateBand {
             start_ms: x_of(row),
-            // A state change after the last packet gets an empty band.
-            end_ms: d.end_ms.max(x_of(row)),
+            end_ms: d.end_ms,
             state: s.new,
             row,
         }),
@@ -1069,5 +1075,28 @@ mod tests {
         let d = derive0(&f);
         assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 2);
         assert_eq!(d.warnings.total(), 2);
+    }
+
+    #[test]
+    fn metrics_and_states_after_the_view_end_are_not_drawn() {
+        // spec §6.3: the last value holds until the view's end; later events
+        // stay in the Events tab.
+        let f = file(&[
+            &sent(0.0, "1RTT", 0, 10),
+            r#"{"time": 1, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 1000, "min_rtt": 5}}"#,
+            r#"{"time": 2, "name": "quic:congestion_state_updated", "data": {"new": "slow_start"}}"#,
+            &sent(5.0, "1RTT", 1, 10),
+            r#"{"time": 6, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 500000, "min_rtt": 9000}}"#,
+            r#"{"time": 7, "name": "quic:congestion_state_updated", "data": {"new": "recovery"}}"#,
+            r#"{"time": 8, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 600000}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.end_ms, 5.0);
+        assert_eq!(d.cwnd.pts, vec![[1.0, 1000.0], [5.0, 1000.0]]);
+        assert_eq!(d.min_rtt.pts, vec![[1.0, 5.0], [5.0, 5.0]]);
+        assert_eq!(d.cwnd.y_range(), Some([1000.0, 1000.0]));
+        assert_eq!(d.states.len(), 1);
+        assert_eq!((d.states[0].start_ms, d.states[0].end_ms), (2.0, 5.0));
+        assert!(d.warnings.is_empty());
     }
 }
