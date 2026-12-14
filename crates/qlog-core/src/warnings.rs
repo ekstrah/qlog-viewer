@@ -127,7 +127,7 @@ impl WarningKind {
         match self {
             Self::SerializationFormat => "main-schema-15 §3",
             Self::MalformedTraces => "main-schema-15 §4",
-            Self::MalformedTraceField => "main-schema-15 §4.2, §5.1",
+            Self::MalformedTraceField => "main-schema-15 §4.2, §4.3, §5.1",
             Self::MalformedRootField => "main-schema-15 §3, Figure 2",
             Self::MalformedCommonField => "main-schema-15 §7.5",
             Self::EventSchemasMissing => "main-schema-15 §4.2, §5.1",
@@ -145,12 +145,14 @@ impl WarningKind {
             Self::TracesEmpty => "main-schema-15 §4, Figure 3",
             Self::TrailingData | Self::InvalidJson => "RFC 8259 §2; main-schema-15 §11.1",
             Self::PacketHeaderMissing => "quic-events-14 §5.5, §5.6",
-            Self::MalformedEventData => "spec §5.8; the event's quic-events-14 definition",
+            Self::MalformedEventData => {
+                "spec §5.8; the event's definition in quic-events-14 or multipath-00"
+            }
             Self::InvertedAckRange => "quic-events-14 §8.13.3",
             Self::LossTrigger => "quic-events-14 §7.4",
             Self::NoRawLength => "spec §6.3; main-schema-15 §10",
             Self::TimeNotFinite => "main-schema-15 §7.1",
-            Self::RelativeTimeOverflow => "spec §6.3",
+            Self::RelativeTimeOverflow => "spec §5.6",
         }
     }
 }
@@ -252,5 +254,16 @@ mod tests {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());
         }
+    }
+
+    #[test]
+    fn rules_cite_the_sections_that_define_them() {
+        assert!(WarningKind::MalformedTraceField.rule().contains("§4.3"));
+        assert!(
+            WarningKind::MalformedEventData
+                .rule()
+                .contains("multipath-00")
+        );
+        assert_eq!(WarningKind::RelativeTimeOverflow.rule(), "spec §5.6");
     }
 }
