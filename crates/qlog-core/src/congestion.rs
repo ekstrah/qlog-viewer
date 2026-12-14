@@ -509,6 +509,11 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
                 let (Some(space), Some(pns)) = (space, a.packet_numbers) else {
                     return;
                 };
+                // `[+ uint64]` (quic-events-14 §5.9): at least one number.
+                if pns.is_empty() {
+                    w.add(WarningKind::MalformedEventData, offset_of(row));
+                    return;
+                }
                 // multipath-00 §6: path_id is the path of the acked packets.
                 ack(row, (space, path_of(row)), &|s: &Space| {
                     pns.iter()
@@ -547,7 +552,14 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
                             continue;
                         }
                     };
+                    let ranges_present = ranges.is_some();
                     let ranges = ranges.unwrap_or_default();
+                    // `acked_ranges` is `[+ AckRange]` (quic-events-14 §8.13.3,
+                    // multipath-00 §8.1) when present.
+                    if ranges_present && ranges.is_empty() {
+                        w.add(WarningKind::MalformedEventData, offset_of(row));
+                        continue;
+                    }
                     for r in &ranges {
                         if r.is_inverted() {
                             w.add(WarningKind::InvertedAckRange, offset_of(row));
@@ -1036,5 +1048,26 @@ mod tests {
         assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 2);
         assert_eq!(d.warnings.total(), 2);
         assert_eq!(ys(&d.acked), vec![10.0]);
+    }
+
+    #[test]
+    fn empty_non_empty_arrays_are_warned() {
+        // quic-events-14 §5.9 `[+ uint64]`, §8.13.3 and multipath-00 §8.1
+        // `[+ AckRange]`; main-schema-15 §1.2: minimum size of 1 element.
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packets_acked", "data": {"packet_numbers": []}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 1);
+        assert_eq!(d.warnings.total(), 1);
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            &recv_ack(2.0, "1RTT", "[]"),
+            r#"{"time": 3, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT"}, "frames": [{"frame_type": "path_ack", "path_id": 0, "acked_ranges": []}]}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 2);
+        assert_eq!(d.warnings.total(), 2);
     }
 }
