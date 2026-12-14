@@ -838,7 +838,7 @@ impl App {
     }
 
     /// Closes file `fi`: the selection and the Sequence tab start over, and
-    /// the tick names turned on stay (decision 21).
+    /// the tick names turned on stay.
     fn close_file(&mut self, fi: usize) {
         self.files.remove(fi);
         self.seq = SequenceTab::default();
@@ -1116,7 +1116,7 @@ impl App {
     }
 
     /// An export asked for and not written yet: the hover readout stays
-    /// off meanwhile, so that a PNG screenshot never has it (decision 22).
+    /// off meanwhile, so that a PNG screenshot never has it.
     fn export_pending(&self) -> bool {
         self.export.is_some() || self.shot.is_some()
     }
@@ -1206,7 +1206,7 @@ fn save_dialog(kind: &str, ext: &str, name: &str) -> Option<PathBuf> {
         .save_file()
 }
 
-/// The names the Ticks menu lists for `d` (decision 19): every event name of
+/// The names the Ticks menu lists for `d`: every event name of
 /// its traces but the four packet events, which are arrows and markers.
 fn tick_names(d: &Diagram) -> Vec<String> {
     let packets = [
@@ -1226,7 +1226,7 @@ fn tick_names(d: &Diagram) -> Vec<String> {
         .collect()
 }
 
-/// The Ticks menu (decision 19): **All**, **None** and a checkbox for each
+/// The Ticks menu: **All**, **None** and a checkbox for each
 /// of `names`, which turn names on or off in `on`. It stays open until a
 /// click outside it, so that several names can be checked, and the names
 /// scroll past [`TICKS_MENU_HEIGHT`]. Returns the menu's button and, while

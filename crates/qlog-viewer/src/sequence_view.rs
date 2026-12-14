@@ -803,9 +803,9 @@ fn dense_packet(d: &Diagram, f: &Frame, pos: Pos2) -> Option<(f32, usize, u32, f
     (dist <= CLICK_RADIUS).then_some((dist, lane, best.row, t))
 }
 
-/// What the pointer at `pos` is over, for the hover readout (decision 22):
-/// the nearest thing within [`CLICK_RADIUS`], found as a click finds it
-/// (decision 17), except that with density bars a packet stands for its
+/// What the pointer at `pos` is over, for the hover readout:
+/// the nearest thing within [`CLICK_RADIUS`], found as a click finds it,
+/// except that with density bars a packet stands for its
 /// bar. It never looks for a packet's far end, so a hovered frame makes no
 /// pass over the arrows.
 pub fn hovered(d: &Diagram, f: &Frame, lay: &Layout, pos: Pos2) -> Option<Item> {
@@ -851,7 +851,7 @@ fn bar_at(d: &Diagram, f: &Frame, lane: usize, t: f64) -> Item {
 /// the item the pointer is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Read {
-    /// A packet's label (decision 16, [`qlog_core::sequence::label`]).
+    /// A packet's label ([`qlog_core::sequence::label`]).
     Label,
     /// The `trigger` of a `packet_dropped` or `packet_buffered`
     /// ([`qlog_core::sequence::trigger`]).
@@ -863,7 +863,7 @@ pub enum Read {
 /// The lanes' names.
 const SIDES: [&str; 2] = ["client", "server"];
 
-/// The hover readout of `item` (decision 22). Times are display times, θ
+/// The hover readout of `item`. Times are display times, θ
 /// applied, in ms with three decimals, as the congestion view writes time
 /// (spec §6.3). `read` is called for this item only: at most twice.
 pub fn readout(
@@ -908,7 +908,7 @@ pub fn readout(
                 }
                 _ => {
                     // The far end is not known: one-sided mode, or a packet
-                    // with no key to match on (decision 5).
+                    // with no key to match on.
                     let what = if a.leaves() { "sent" } else { "received" };
                     out.push(format!("{what} {}", ms(t)));
                     out.push(
@@ -1140,7 +1140,7 @@ pub fn show(
                     .min_by(|a, b| a.0.total_cmp(&b.0))
                     .map(|(_, pick)| pick)
             });
-            // The hover readout (decision 22): one hit test, and reads for
+            // The hover readout: one hit test, and reads for
             // the hovered item only, while the pointer is over the view, no
             // drag is under way and no export is pending. It is a tooltip,
             // on its own layer, so SVG export leaves it out.
@@ -1227,7 +1227,7 @@ fn navigate(
         ui.ctx().request_repaint();
     }
     // No narrower than the floor, inside the opening view, so that a deep
-    // zoom never ends on one value (decision 13).
+    // zoom never ends on one value.
     zoom_range(lo, hi, open.0, open.1, MIN_WIDTH)
 }
 
@@ -2837,7 +2837,7 @@ mod tests {
 
     /// Spec §7: one frame over a lane of 10M packets and 10M ticks
     /// stays far below a 16 ms frame, zoomed out (density bars) and zoomed in
-    /// (arrows), with the pointer over the view (decision 22). Run by hand, in release:
+    /// (arrows), with the pointer over the view. Run by hand, in release:
     ///
     /// cargo test --release -p qlog-viewer frame_of_10m -- --ignored --nocapture
     ///
