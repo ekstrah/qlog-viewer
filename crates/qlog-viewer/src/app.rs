@@ -102,9 +102,10 @@ struct SequenceTab {
     side: Option<Side>,
     /// The (trace, group) on the other lane, for merged mode.
     partner: Option<TraceRef>,
-    /// Diagrams by lanes, derived when first shown. Closing a file changes
-    /// the file indices, so it clears this.
-    diagrams: HashMap<Lanes, Derived<Diagram>>,
+    /// The diagram of the lanes shown, derived when first shown. Another
+    /// pair replaces it, dropping its diagram, or its job and so the
+    /// result. Closing a file changes the file indices, so it clears this.
+    diagram: Option<(Lanes, Derived<Diagram>)>,
     view: ViewState,
     /// The lanes `view` was set up for: another pair starts with no manual
     /// offset.
@@ -432,19 +433,18 @@ impl App {
                 *input = Some((Arc::clone(f), r.trace, r.group));
             }
         }
-        let entry = match self.seq.diagrams.entry(lanes) {
-            Entry::Vacant(v) => {
-                let wake = ctx.clone();
-                let job = Job::spawn(
-                    move || derive_diagram(inputs),
-                    "internal error while deriving the sequence diagram",
-                    move || wake.request_repaint(),
-                );
-                // As for the congestion view: not polled in this call.
-                return Some(&*v.insert(Derived::Running(job)));
-            }
-            Entry::Occupied(o) => o.into_mut(),
-        };
+        let shown = &mut self.seq.diagram;
+        if shown.as_ref().is_none_or(|(l, _)| *l != lanes) {
+            let wake = ctx.clone();
+            let job = Job::spawn(
+                move || derive_diagram(inputs),
+                "internal error while deriving the sequence diagram",
+                move || wake.request_repaint(),
+            );
+            // As for the congestion view: not polled in this call.
+            return Some(&shown.insert((lanes, Derived::Running(job))).1);
+        }
+        let (_, entry) = shown.as_mut()?;
         if let Derived::Running(job) = entry
             && let Some(result) = job.poll()
         {
@@ -981,7 +981,8 @@ impl App {
                 // Warnings the sequence diagram found: each lane's in its own
                 // file, then the clock alignment's (spec §9.2).
                 if let Ok(lanes) = self.sequence_lanes()
-                    && let Some(Derived::Ready(d)) = self.seq.diagrams.get(&lanes)
+                    && let Some((l, Derived::Ready(d))) = &self.seq.diagram
+                    && *l == lanes
                 {
                     for ((e, r), side) in d.lanes.iter().zip(lanes).zip(["client", "server"]) {
                         let (Some(e), Some(r)) = (e, r) else {
@@ -2074,7 +2075,7 @@ mod tests {
         let mut app = App::new(&ctx, vec![]);
         let start = std::time::Instant::now();
         for _ in 0..1000 {
-            app.seq.diagrams.clear();
+            app.seq.diagram = None;
             let started = app.diagram(&ctx, [None, None]);
             assert!(matches!(started, Some(Derived::Running(_))));
             while !matches!(app.diagram(&ctx, [None, None]), Some(Derived::Failed(_))) {
@@ -2082,6 +2083,30 @@ mod tests {
                 std::thread::yield_now();
             }
         }
+    }
+
+    #[test]
+    fn only_the_shown_lanes_pair_keeps_its_diagram() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/edge/congestion.qlog");
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![fixture]);
+        let a = app.sequence_lanes().unwrap();
+        // The same trace on the other lane: another pair.
+        let b = [a[1], a[0]];
+        assert_ne!(a, b);
+        let stored = |app: &App| {
+            app.seq
+                .diagram
+                .as_ref()
+                .map(|(l, d)| (*l, matches!(d, Derived::Running(_))))
+        };
+        ready_diagram(&mut app, &ctx, a);
+        assert_eq!(stored(&app), Some((a, false)));
+        app.diagram(&ctx, b);
+        assert_eq!(stored(&app), Some((b, true)));
+        app.diagram(&ctx, a);
+        assert_eq!(stored(&app), Some((a, true)));
     }
 
     #[test]
