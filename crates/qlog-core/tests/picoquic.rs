@@ -205,3 +205,108 @@ fn congestion_view_of_the_picoquic_runs() {
         check_congestion(e);
     }
 }
+
+/// The sequence diagram of one picoquic client/server pair (spec §6.4). The
+/// expected numbers were computed independently from the fixture JSON with a
+/// script.
+struct SeqExpect {
+    dir: &'static str,
+    /// (sent, received, dropped, ticks) of the client and the server.
+    client: (usize, usize, usize, usize),
+    server: (usize, usize, usize, usize),
+    /// matched, unreceived, of those lost: client → server, server → client.
+    c2s: (u64, u64, u64),
+    s2c: (u64, u64, u64),
+    theta_min: f64,
+    theta_max: f64,
+    theta_epoch: f64,
+}
+
+fn check_sequence(e: &SeqExpect) {
+    use qlog_core::sequence::{Diagram, Method, derive_endpoint, suggested_pair};
+    use std::sync::Arc;
+    let open = |side: &str| {
+        let rel = format!("{}/{side}.qlog", e.dir);
+        qlog_core::open(&fixture(&rel), &AtomicU64::new(0)).unwrap()
+    };
+    let (cf, sf) = (open("client"), open("server"));
+    let (TraceEntry::Trace(ct), TraceEntry::Trace(st)) = (&cf.traces[0], &sf.traces[0]) else {
+        panic!("{}: TraceError", e.dir);
+    };
+    let dir = e.dir;
+    // picoquic logs no group_id: both traces are in the default group.
+    assert_eq!((ct.groups.len(), st.groups.len()), (1, 1), "{dir}");
+    assert!(suggested_pair(ct, 0, st, 0), "{dir}");
+    let (c, s) = (derive_endpoint(&cf, ct, 0), derive_endpoint(&sf, st, 0));
+    let counts = |p: &qlog_core::sequence::Endpoint| {
+        (
+            p.sent.len(),
+            p.received.len(),
+            p.dropped.len(),
+            p.ticks.len(),
+        )
+    };
+    assert_eq!(counts(&c), e.client, "{dir}");
+    assert_eq!(counts(&s), e.server, "{dir}");
+    assert!(c.warnings.is_empty(), "{dir}: {:?}", c.warnings);
+    // The server's packet_dropped has a trigger quic-events-14 §5.7 does not
+    // define ("padding_packet", "aead not ready").
+    assert_eq!(s.warnings.count(WarningKind::DropTrigger), 1, "{dir}");
+    assert_eq!(s.warnings.total(), 1, "{dir}: {:?}", s.warnings);
+    let d = Diagram::merged(Arc::new(c), Arc::new(s));
+    let got = |i: usize| (d.stats[i].matched, d.stats[i].unreceived, d.stats[i].lost);
+    assert_eq!((got(0), got(1)), (e.c2s, e.s2c), "{dir}");
+    for st in d.stats {
+        assert_eq!((st.duplicates, st.unsent, st.unkeyed), (0, 0, 0), "{dir}");
+    }
+    assert!(d.warnings.is_empty(), "{dir}: {:?}", d.warnings);
+    let a = d.alignment.unwrap();
+    let close = |x: Option<f64>, want: f64| x.is_some_and(|x| (x - want).abs() < 1e-9);
+    assert!(close(a.theta_min, e.theta_min), "{dir}: {a:?}");
+    assert!(close(a.theta_max, e.theta_max), "{dir}: {a:?}");
+    assert!(close(a.theta_epoch, e.theta_epoch), "{dir}: {a:?}");
+    // Both clocks are "system" with dates, and θ_epoch lies in the range:
+    // step 1 of spec §6.4.
+    assert_eq!(a.method, Method::Epoch, "{dir}");
+    assert_eq!(Some(a.theta), a.theta_epoch, "{dir}");
+    // Forward in time: every matched arrow ends no earlier than it starts.
+    for (lane, arrows) in d.arrows.iter().enumerate() {
+        for x in arrows {
+            if let Some(far) = x.far {
+                let from = d.display(lane, x.t, a.theta);
+                let to = d.display(1 - lane, far.t, a.theta);
+                assert!(to >= from, "{dir}: row {} at {from} ends at {to}", x.row);
+            }
+        }
+    }
+}
+
+#[test]
+fn sequence_diagram_of_the_picoquic_pairs() {
+    for e in [
+        SeqExpect {
+            dir: "single-path",
+            client: (19, 151, 0, 207),
+            server: (151, 19, 1, 347),
+            c2s: (19, 0, 0),
+            s2c: (151, 0, 0),
+            theta_min: -5.542,
+            theta_max: -5.452,
+            theta_epoch: -5.505,
+        },
+        SeqExpect {
+            dir: "multipath",
+            client: (19, 151, 0, 206),
+            server: (151, 18, 1, 349),
+            // The 0-RTT packet #0 on path 0 was never received, and the
+            // client declared it lost.
+            c2s: (18, 1, 1),
+            s2c: (151, 0, 0),
+            theta_min: -5.778,
+            theta_max: -5.687,
+            theta_epoch: -5.74,
+        },
+    ] {
+        check_sequence(&e);
+    }
+}

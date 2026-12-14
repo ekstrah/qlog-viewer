@@ -255,6 +255,42 @@ fn mp00_examples_keep_path_ids() {
     assert_eq!(paths(trace(&f, 1)), vec![Some(1)]);
 }
 
+/// multipath-00 §6.1: the server's receive matches the client's send of
+/// (path 1, 42); the client's loss is its send of (path 0, 42) (spec §6.4).
+#[test]
+fn mp00_correlation_matches_on_path_and_number() {
+    use qlog_core::sequence::{ArrowKind, Diagram, Method, derive_endpoint, suggested_pair};
+    use std::sync::Arc;
+    let f = open("draft/mp00-correlation.qlog");
+    let (c, s) = (trace(&f, 0), trace(&f, 1));
+    // Neither trace has a group_id; the types are client and server.
+    assert!(suggested_pair(c, 0, s, 0));
+    let d = Diagram::merged(
+        Arc::new(derive_endpoint(&f, c, 0)),
+        Arc::new(derive_endpoint(&f, s, 0)),
+    );
+    let client: Vec<_> = d.arrows[0]
+        .iter()
+        .map(|a| (a.t, a.far.map(|m| m.t), a.kind))
+        .collect();
+    assert_eq!(
+        client,
+        vec![
+            (10.0, None, ArrowKind::Unreceived { lost: true }),
+            (11.0, Some(25.0), ArrowKind::Matched),
+        ]
+    );
+    assert!(d.arrows[1].is_empty());
+    // One direction, no reference_time: θ is its one bound, 25 − 11 (spec §6.4, step 3).
+    let a = d.alignment.unwrap();
+    assert_eq!(
+        (a.theta_min, a.theta_max, a.theta_epoch),
+        (None, Some(14.0), None)
+    );
+    assert_eq!((a.method, a.theta), (Method::Bound, 14.0));
+    assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+}
+
 // ---- tests/fixtures/edge: hand-made edge cases ----
 
 #[test]
