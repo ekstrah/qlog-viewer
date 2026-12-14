@@ -1369,6 +1369,31 @@ mod tests {
         assert_eq!(axis.len(), 7);
     }
 
+    /// More than [`MAX_ARROWS`] arrows crossing the view make density bars,
+    /// even with no packet inside the view.
+    #[test]
+    fn too_many_candidate_arrows_switch_to_density_bars() {
+        let n = MAX_ARROWS as u64 + 1;
+        let client = Endpoint {
+            start: 0.0,
+            end: 100.0,
+            sent: (0..n).map(|i| p(i as f64 * 1e-4, i as u32, i)).collect(),
+            ..Default::default()
+        };
+        let server = Endpoint {
+            start: 0.0,
+            end: 100.0,
+            received: (0..n)
+                .map(|i| p(90.0 + i as f64 * 1e-4, i as u32, i))
+                .collect(),
+            ..Default::default()
+        };
+        let d = Diagram::merged(Arc::new(client), Arc::new(server));
+        let mut s = ViewState::default();
+        let l = layout(&d, &frame(40.0, 60.0), s.ticks(&d, &on(&[])), &mut label);
+        assert!(l.dense);
+    }
+
     #[test]
     fn a_click_picks_the_nearest_arrow_with_both_ends() {
         let d = diagram();
