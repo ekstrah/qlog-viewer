@@ -3,6 +3,7 @@
 //! warnings at the bottom.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -258,21 +259,24 @@ impl App {
         let FileState::Loaded(file) = &slot.state else {
             return None;
         };
-        let entry = slot
-            .congestion
-            .entry((sel.trace, group))
-            .or_insert_with(|| {
+        let entry = match slot.congestion.entry((sel.trace, group)) {
+            Entry::Vacant(v) => {
                 let file = Arc::clone(file);
-                let ctx = ctx.clone();
-                Derived::Running(Job::spawn(
+                let wake = ctx.clone();
+                let job = Job::spawn(
                     move || match file.traces.get(sel.trace) {
                         Some(TraceEntry::Trace(t)) => Ok(congestion::derive(&file, t, group)),
                         _ => Err("not a trace".to_owned()),
                     },
                     "internal error while deriving the congestion view",
-                    move || ctx.request_repaint(),
-                ))
-            });
+                    move || wake.request_repaint(),
+                );
+                // Not polled in this call: the worker's repaint, which comes
+                // after its result is sent, makes the next frame see it.
+                return Some(&*v.insert(Derived::Running(job)));
+            }
+            Entry::Occupied(o) => o.into_mut(),
+        };
         if let Derived::Running(job) = entry
             && let Some(result) = job.poll()
         {
