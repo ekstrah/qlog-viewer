@@ -52,6 +52,7 @@ pub fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 pub struct RawInfo {
     #[serde(default, deserialize_with = "present")]
     pub length: Option<Uint64>,
+    #[serde(default, deserialize_with = "present")]
     pub payload_length: Option<Uint64>,
     #[serde(default, deserialize_with = "present")]
     pub data: Option<String>,

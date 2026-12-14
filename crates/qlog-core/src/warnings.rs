@@ -76,6 +76,16 @@ pub enum WarningKind {
     DropTrigger,
     /// A `packet_buffered` trigger that the draft does not define.
     BufferTrigger,
+    /// A packet without a RawInfo length; left out of the Packets view.
+    PacketNoLength,
+    /// A long-header packet whose `raw.length − raw.payload_length − 16`
+    /// is not a packet number size; its segments are not shown.
+    PacketNumberSize,
+    /// A protected packet with `raw.length < raw.payload_length + 16`; its
+    /// segments are not shown.
+    PacketLengths,
+    /// A CRYPTO frame without `raw.length`; it is not drawn.
+    CryptoNoLength,
 }
 
 impl WarningKind {
@@ -142,6 +152,14 @@ impl WarningKind {
             }
             Self::DropTrigger => "packet_dropped trigger is not a draft value",
             Self::BufferTrigger => "packet_buffered trigger is not a draft value",
+            Self::PacketNoLength => "packet has no raw length; left out of the Packets view",
+            Self::PacketNumberSize => {
+                "long-header raw.length minus payload_length and the 16-byte tag is not 1 to 4 packet number bytes; no segments shown"
+            }
+            Self::PacketLengths => {
+                "raw.length is less than raw.payload_length plus the 16-byte tag; no segments shown"
+            }
+            Self::CryptoNoLength => "CRYPTO frame has no raw.length; not drawn",
         }
     }
 
@@ -181,6 +199,10 @@ impl WarningKind {
             }
             Self::DropTrigger => "quic-events-14 §5.7",
             Self::BufferTrigger => "quic-events-14 §5.8",
+            Self::PacketNoLength => "spec §6.6; main-schema-15 §10",
+            Self::PacketNumberSize => "quic-events-14 §8.8; RFC 9000 §17.1",
+            Self::PacketLengths => "quic-events-14 §1.2",
+            Self::CryptoNoLength => "quic-events-14 §8.13.7",
         }
     }
 }
@@ -283,6 +305,10 @@ mod tests {
             ClockPairOverflow,
             DropTrigger,
             BufferTrigger,
+            PacketNoLength,
+            PacketNumberSize,
+            PacketLengths,
+            CryptoNoLength,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());

@@ -16,6 +16,7 @@ pub mod synth;
 pub mod trace;
 mod walker;
 pub mod warnings;
+pub mod wire;
 
 pub use file::{FileError, Format, LoadedFile, load_bytes, open};
 pub use index::EventIndex;

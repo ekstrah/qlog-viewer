@@ -1,0 +1,938 @@
+//! The wire image of one direction of one (trace, group) (spec §5.8, §5.9):
+//! packets with their lengths and segments, and the frames inside them with
+//! their sizes. The Streams and Packets views (spec §6.5, §6.6) are built
+//! from it.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+use crate::LoadedFile;
+use crate::congestion::{Decoded, Header, Parsed, each};
+use crate::filter;
+use crate::num::Uint64;
+use crate::quic::{RawInfo, present};
+use crate::trace::Trace;
+use crate::warnings::{WarningKind, Warnings};
+
+/// Every protected packet ends with a 16-byte AEAD tag, counted as a trailer
+/// in its RawInfo lengths (quic-events-14 §1.2).
+pub const AEAD_TAG: u64 = 16;
+
+/// The half of a trace a view shows (spec §6.5, §6.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Sent,
+    Received,
+}
+
+impl Direction {
+    /// `quic:packet_sent` (quic-events-14 §5.5) or `quic:packet_received` (§5.6).
+    pub fn packet_event(self) -> &'static str {
+        match self {
+            Direction::Sent => "quic:packet_sent",
+            Direction::Received => "quic:packet_received",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Direction::Sent => "sent",
+            Direction::Received => "received",
+        }
+    }
+}
+
+/// PacketType (quic-events-14 §8.6, Figure 46). `$PacketType` is a socket:
+/// another value is an `Extension`, whose name is `Wire::extensions[i]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PacketType {
+    Initial,
+    Handshake,
+    ZeroRtt,
+    OneRtt,
+    Retry,
+    VersionNegotiation,
+    StatelessReset,
+    Unknown,
+    Extension(u32),
+}
+
+const PACKET_TYPES: [(&str, PacketType); 8] = [
+    ("initial", PacketType::Initial),
+    ("handshake", PacketType::Handshake),
+    ("0RTT", PacketType::ZeroRtt),
+    ("1RTT", PacketType::OneRtt),
+    ("retry", PacketType::Retry),
+    ("version_negotiation", PacketType::VersionNegotiation),
+    ("stateless_reset", PacketType::StatelessReset),
+    ("unknown", PacketType::Unknown),
+];
+
+impl PacketType {
+    /// The `packet_type` value, with `extensions` for an extension's name.
+    pub fn name(self, extensions: &[String]) -> &str {
+        match self {
+            PacketType::Extension(i) => extension(extensions, i),
+            t => draft_name(&PACKET_TYPES, t),
+        }
+    }
+}
+
+/// The `frame_type` of a $QuicFrame: one of the 23 that quic-events-14
+/// §8.13 defines (Figure 54, QuicBaseFrames), or an `Extension`, whose name
+/// is `Wire::extensions[i]` (Figure 53 allows any frame). A `frame_type`
+/// that is not a string is the extension named `?`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrameType {
+    Padding,
+    Ping,
+    Ack,
+    ResetStream,
+    ResetStreamAt,
+    StopSending,
+    Crypto,
+    NewToken,
+    Stream,
+    MaxData,
+    MaxStreamData,
+    MaxStreams,
+    DataBlocked,
+    StreamDataBlocked,
+    StreamsBlocked,
+    NewConnectionId,
+    RetireConnectionId,
+    PathChallenge,
+    PathResponse,
+    ConnectionClose,
+    HandshakeDone,
+    Unknown,
+    Datagram,
+    Extension(u32),
+}
+
+/// quic-events-14 §8.13.1 to §8.13.23.
+pub const FRAME_TYPES: [(&str, FrameType); 23] = [
+    ("padding", FrameType::Padding),
+    ("ping", FrameType::Ping),
+    ("ack", FrameType::Ack),
+    ("reset_stream", FrameType::ResetStream),
+    ("reset_stream_at", FrameType::ResetStreamAt),
+    ("stop_sending", FrameType::StopSending),
+    ("crypto", FrameType::Crypto),
+    ("new_token", FrameType::NewToken),
+    ("stream", FrameType::Stream),
+    ("max_data", FrameType::MaxData),
+    ("max_stream_data", FrameType::MaxStreamData),
+    ("max_streams", FrameType::MaxStreams),
+    ("data_blocked", FrameType::DataBlocked),
+    ("stream_data_blocked", FrameType::StreamDataBlocked),
+    ("streams_blocked", FrameType::StreamsBlocked),
+    ("new_connection_id", FrameType::NewConnectionId),
+    ("retire_connection_id", FrameType::RetireConnectionId),
+    ("path_challenge", FrameType::PathChallenge),
+    ("path_response", FrameType::PathResponse),
+    ("connection_close", FrameType::ConnectionClose),
+    ("handshake_done", FrameType::HandshakeDone),
+    ("unknown", FrameType::Unknown),
+    ("datagram", FrameType::Datagram),
+];
+
+impl FrameType {
+    /// The `frame_type` value, with `extensions` for an extension's name.
+    pub fn name(self, extensions: &[String]) -> &str {
+        match self {
+            FrameType::Extension(i) => extension(extensions, i),
+            t => draft_name(&FRAME_TYPES, t),
+        }
+    }
+}
+
+/// The name of a type the draft defines, from its `table`.
+fn draft_name<T: PartialEq>(table: &[(&'static str, T)], t: T) -> &'static str {
+    table
+        .iter()
+        .find(|(_, d)| *d == t)
+        .map_or("?", |(name, _)| name)
+}
+
+/// An extension type's name.
+fn extension(extensions: &[String], i: u32) -> &str {
+    extensions.get(i as usize).map_or("?", String::as_str)
+}
+
+/// How a packet's bytes divide into segments (spec §5.9, §6.6): `head`, then
+/// `payload`, then the [`AEAD_TAG`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Split {
+    /// The bytes before the payload: the whole header, or only the packet
+    /// number when `prefix_missing`.
+    pub head: u64,
+    pub payload: u64,
+    /// An Initial, Handshake or 0-RTT packet with `raw.length`, which holds
+    /// the header's Length field, the packet number plus the payload
+    /// (quic-events-14 §8.8): the long-header bytes before the packet number
+    /// are not logged.
+    pub prefix_missing: bool,
+}
+
+/// One `packet_sent` or `packet_received` of the direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WirePacket {
+    /// The event's index row in its trace.
+    pub row: u32,
+    /// ms since the group's first event (spec §5.6).
+    pub t: f64,
+    pub packet_type: PacketType,
+    pub number: Option<u64>,
+    /// Absent is not path 0 (multipath-00 §6).
+    pub path_id: Option<u32>,
+    /// `raw.length`, else derived from `raw.data` (main-schema-15 §11.4).
+    /// None leaves the packet out of the Packets view (spec §6.6).
+    pub length: Option<u64>,
+    pub split: Option<Split>,
+    /// The packet's frames, an index range into `Wire::frames`.
+    pub frames: Range<u32>,
+}
+
+/// One frame of a packet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WireFrame {
+    /// The event the frame was logged in.
+    pub row: u32,
+    pub frame_type: FrameType,
+    /// Its size in the packet (spec §5.9), or None when it was not logged.
+    pub size: Option<u64>,
+}
+
+/// What a STREAM frame (quic-events-14 §8.13.9) carries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamPart {
+    /// Index into `Wire::frames`.
+    pub frame: u32,
+    /// Index into `Wire::packets`.
+    pub packet: u32,
+    pub stream_id: u64,
+    /// Defaults to 0.
+    pub offset: u64,
+    /// The data length: `raw.length`, the frame's Length field, never
+    /// derived from `raw.data` (spec §5.9).
+    pub length: Option<u64>,
+    /// Defaults to false.
+    pub fin: bool,
+}
+
+/// One direction of one (trace, group), in packet order: the index's row
+/// order, which is time order (spec §5.6).
+#[derive(Debug, Default)]
+pub struct Wire {
+    pub packets: Vec<WirePacket>,
+    /// Every packet's frames, packet by packet.
+    pub frames: Vec<WireFrame>,
+    /// The STREAM frames, in the order of `frames`.
+    pub streams: Vec<StreamPart>,
+    /// The names of extension types (`PacketType::Extension` and
+    /// `FrameType::Extension`).
+    pub extensions: Vec<String>,
+    /// Warnings found while deriving (spec §9.2).
+    pub warnings: Warnings,
+}
+
+/// The event names the wire image reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Packet,
+}
+
+/// A type field's value: one the draft defines, or an extension's name.
+enum Named<T> {
+    Draft(T),
+    Extension(String),
+}
+
+/// One frame, parsed (spec §5.8: in two stages, `frame_type` first).
+struct Frame {
+    name: Named<FrameType>,
+    size: Option<u64>,
+    stream: Option<(u64, u64, Option<u64>, bool)>,
+    /// A CRYPTO frame without `raw.length`.
+    crypto_no_length: bool,
+    /// `frame_type` holds U+FFFD: bad bytes if the event was decoded lossily.
+    replaced: bool,
+}
+
+/// A $QuicFrame's `frame_type` (quic-events-14 §8.13, Figure 53), read
+/// alone, as raw JSON: any value is allowed.
+#[derive(Deserialize)]
+struct FrameHead {
+    #[serde(default)]
+    frame_type: Option<Box<RawValue>>,
+}
+
+/// StreamFrame (quic-events-14 §8.13.9, Figure 63): the fields read here.
+#[derive(Deserialize)]
+struct StreamFields {
+    stream_id: Uint64,
+    #[serde(default, deserialize_with = "present")]
+    offset: Option<Uint64>,
+    #[serde(default, deserialize_with = "present")]
+    fin: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    raw: Option<RawInfo>,
+}
+
+/// Any other frame (quic-events-14 §8.13.1 to §8.13.23, or an extension):
+/// only its `raw` (main-schema-15 §10, Figure 41).
+#[derive(Deserialize)]
+struct RawField {
+    #[serde(default, deserialize_with = "present")]
+    raw: Option<RawInfo>,
+}
+
+/// One element of a `frames` array: None when it is not a $QuicFrame (not
+/// an object) or a field read here does not match its definition. One bad
+/// frame never fails its packet.
+struct FrameElem(Option<Frame>);
+
+impl<'de> Deserialize<'de> for FrameElem {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(d)?;
+        Ok(FrameElem(frame(raw.get())))
+    }
+}
+
+/// Decodes one frame in two stages (spec §5.8), and sizes it (spec §5.9).
+fn frame(text: &str) -> Option<Frame> {
+    // An array would read as a struct's fields in order.
+    if !text.starts_with('{') {
+        return None;
+    }
+    let head: FrameHead = serde_json::from_str(text).ok()?;
+    let name = head
+        .frame_type
+        .and_then(|r| serde_json::from_str::<String>(r.get()).ok());
+    let replaced = name.as_deref().is_some_and(|n| n.contains('\u{FFFD}'));
+    let name = match name {
+        Some(n) => match FRAME_TYPES.iter().find(|(d, _)| *d == n) {
+            Some(&(_, t)) => Named::Draft(t),
+            None => Named::Extension(n),
+        },
+        None => Named::Extension("?".to_string()),
+    };
+    let field = |raw: &Option<RawInfo>| raw.as_ref().and_then(|r| r.length).map(|n| n.0);
+    let (size, stream, crypto_no_length) = match name {
+        Named::Draft(FrameType::Stream) => {
+            let s: StreamFields = serde_json::from_str(text).ok()?;
+            let len = field(&s.raw);
+            let part = (
+                s.stream_id.0,
+                s.offset.map_or(0, |n| n.0),
+                len,
+                s.fin.unwrap_or(false),
+            );
+            (len, Some(part), false)
+        }
+        _ => {
+            let r: RawField = serde_json::from_str(text).ok()?;
+            match name {
+                // quic-events-14 §8.13.1: one PaddingFrame for the packet,
+                // with the count of PADDING bytes in raw.payload_length.
+                Named::Draft(FrameType::Padding) => (
+                    r.raw.and_then(|r| r.payload_length).map(|n| n.0),
+                    None,
+                    false,
+                ),
+                // §8.13.7 and §8.13.23: raw.length is the Length field;
+                // raw.data holds the whole frame. §8.13.7: "The length field
+                // of the CRYPTO frame MUST be logged in the qlog raw.length
+                // field."
+                Named::Draft(t @ (FrameType::Crypto | FrameType::Datagram)) => {
+                    let len = field(&r.raw);
+                    (len, None, t == FrameType::Crypto && len.is_none())
+                }
+                _ => (r.raw.as_ref().and_then(RawInfo::length), None, false),
+            }
+        }
+    };
+    Some(Frame {
+        name,
+        size,
+        stream,
+        crypto_no_length,
+        replaced,
+    })
+}
+
+/// QUICPacketSent (quic-events-14 §5.5, Figure 14) and QUICPacketReceived
+/// (§5.6, Figure 15): the fields read here. `header` is required; a missing
+/// one is warned, not a parse failure, so the warning can name it.
+#[derive(Deserialize)]
+struct PacketData {
+    #[serde(default, deserialize_with = "present")]
+    header: Option<Header>,
+    #[serde(default, deserialize_with = "present")]
+    raw: Option<RawInfo>,
+    #[serde(default, deserialize_with = "present")]
+    frames: Option<Vec<FrameElem>>,
+    /// Set when the event was decoded lossily (see `congestion::each`).
+    #[serde(skip)]
+    lossy: bool,
+}
+
+impl Decoded for PacketData {
+    fn decoded_lossily(&mut self) {
+        self.lossy = true;
+    }
+}
+
+/// Extension type names, each stored once.
+#[derive(Default)]
+struct Extensions {
+    names: Vec<String>,
+    ids: HashMap<String, u32>,
+}
+
+impl Extensions {
+    fn id(&mut self, name: String) -> u32 {
+        if let Some(&id) = self.ids.get(&name) {
+            return id;
+        }
+        let id = self.names.len() as u32;
+        self.names.push(name.clone());
+        self.ids.insert(name, id);
+        id
+    }
+}
+
+/// The segments of a packet of type `t` (spec §5.9), or None when none are
+/// shown. Warns when the lengths cannot be the ones the drafts define.
+fn split(t: PacketType, raw: &RawInfo, w: &mut Warnings, at: Option<u64>) -> Option<Split> {
+    use PacketType::*;
+    let long = matches!(t, Initial | Handshake | ZeroRtt);
+    if !long && t != OneRtt {
+        // Retry, Version Negotiation, Stateless Reset, unknown: no split.
+        return None;
+    }
+    let length = raw.length()?;
+    let payload = raw.payload_length?.0;
+    let Some(head) = length
+        .checked_sub(payload)
+        .and_then(|n| n.checked_sub(AEAD_TAG))
+    else {
+        w.add(WarningKind::PacketLengths, at);
+        return None;
+    };
+    // raw.length of a long-header packet is its Length field (quic-events-14
+    // §8.8). A length derived from raw.data is the whole packet, header
+    // included (main-schema-15 §10), so it splits like a 1-RTT packet.
+    let prefix_missing = long && raw.length.is_some();
+    // A packet number is 1 to 4 bytes (RFC 9000 §17.1).
+    if prefix_missing && !(1..=4).contains(&head) {
+        w.add(WarningKind::PacketNumberSize, at);
+        return None;
+    }
+    Some(Split {
+        head,
+        payload,
+        prefix_missing,
+    })
+}
+
+/// Derives the wire image of one direction of group `group` of `trace`.
+/// Events are parsed in parallel, a chunk at a time (spec §5.8).
+pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction) -> Wire {
+    let ix = &trace.events;
+    let base = filter::group_start(ix, Some(group)).unwrap_or(0.0);
+    let kinds: Vec<Option<Kind>> = ix
+        .names
+        .iter()
+        .map(|n| (n == direction.packet_event()).then_some(Kind::Packet))
+        .collect();
+    let mut rows: Vec<u32> = Vec::new();
+    let mut wire = Wire::default();
+    for row in 0..ix.len() {
+        if ix.group[row] != group {
+            continue;
+        }
+        let Some(Kind::Packet) = kinds.get(ix.name[row] as usize).copied().flatten() else {
+            continue;
+        };
+        // Two finite times far apart (-1e308, 1e308) differ by infinity.
+        if !(ix.time_ms[row] - base).is_finite() {
+            wire.warnings
+                .add(WarningKind::RelativeTimeOverflow, Some(ix.offset[row]));
+            continue;
+        }
+        rows.push(row as u32);
+    }
+    let offset_of = |row: u32| Some(ix.offset[row as usize]);
+    let w = &mut wire.warnings;
+    let mut ext = Extensions::default();
+    // (packet, event row, frame), in packet order.
+    let mut pending: Vec<(u32, u32, Frame)> = Vec::new();
+    let packets = &mut wire.packets;
+    each::<PacketData>(file, trace, &rows, true, |row, p| match p {
+        Parsed::Ok(d) => {
+            let Some(h) = d.header else {
+                w.add(WarningKind::PacketHeaderMissing, offset_of(row));
+                return;
+            };
+            // After a lossy decode, U+FFFD in a string read here is bad bytes.
+            if d.lossy && h.packet_type.contains('\u{FFFD}') {
+                w.add(WarningKind::MalformedEventData, offset_of(row));
+                return;
+            }
+            let packet_type = match PACKET_TYPES.iter().find(|(n, _)| *n == h.packet_type) {
+                Some(&(_, t)) => t,
+                None => PacketType::Extension(ext.id(h.packet_type)),
+            };
+            let raw = d.raw.unwrap_or_default();
+            let length = raw.length();
+            if length.is_none() {
+                w.add(WarningKind::PacketNoLength, offset_of(row));
+            }
+            let i = packets.len() as u32;
+            for FrameElem(f) in d.frames.into_iter().flatten() {
+                match f {
+                    Some(f) if !(d.lossy && f.replaced) => pending.push((i, row, f)),
+                    _ => w.add(WarningKind::MalformedEventData, offset_of(row)),
+                }
+            }
+            packets.push(WirePacket {
+                row,
+                t: ix.time_ms[row as usize] - base,
+                packet_type,
+                number: h.packet_number.map(|n| n.0),
+                path_id: ix.path_id(row as usize),
+                length,
+                split: split(packet_type, &raw, w, offset_of(row)),
+                frames: 0..0,
+            });
+        }
+        Parsed::NoData => {}
+        Parsed::Malformed => w.add(WarningKind::MalformedEventData, offset_of(row)),
+    });
+
+    // Lay the frames out packet by packet; frames of one packet keep their
+    // logged order.
+    pending.sort_by_key(|&(packet, _, _)| packet);
+    let mut owner: Vec<u32> = Vec::with_capacity(pending.len());
+    for (packet, row, f) in pending {
+        if f.crypto_no_length {
+            w.add(WarningKind::CryptoNoLength, offset_of(row));
+        }
+        let frame_type = match f.name {
+            Named::Draft(t) => t,
+            Named::Extension(n) => FrameType::Extension(ext.id(n)),
+        };
+        let index = wire.frames.len() as u32;
+        if let Some((stream_id, offset, length, fin)) = f.stream {
+            wire.streams.push(StreamPart {
+                frame: index,
+                packet,
+                stream_id,
+                offset,
+                length,
+                fin,
+            });
+        }
+        wire.frames.push(WireFrame {
+            row,
+            frame_type,
+            size: f.size,
+        });
+        owner.push(packet);
+    }
+    let first = |i: u32| owner.partition_point(|&o| o < i) as u32;
+    for (i, p) in (0..).zip(&mut wire.packets) {
+        p.frames = first(i)..first(i + 1);
+    }
+    wire.extensions = ext.names;
+    wire
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TraceEntry, load_bytes};
+
+    const HEADER: &str = r#""file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json""#;
+
+    /// A one-trace file whose events are the given JSON objects. Every `@@`
+    /// becomes the bytes 0xFF 0xFE, which are not UTF-8.
+    fn file(events: &[&str]) -> LoadedFile {
+        let s = format!(
+            r#"{{{HEADER}, "traces": [{{"event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [{}]}}]}}"#,
+            events.join(",")
+        );
+        let mut bytes = Vec::new();
+        for (i, part) in s.split("@@").enumerate() {
+            if i > 0 {
+                bytes.extend_from_slice(&[0xFF, 0xFE]);
+            }
+            bytes.extend_from_slice(part.as_bytes());
+        }
+        load_bytes(bytes).unwrap()
+    }
+
+    fn wire(f: &LoadedFile, direction: Direction) -> Wire {
+        let TraceEntry::Trace(t) = &f.traces[0] else {
+            panic!("TraceError")
+        };
+        derive(f, t, 0, direction)
+    }
+
+    /// An event at time `t` named `name` with `data`.
+    fn ev(t: f64, name: &str, data: &str) -> String {
+        format!(r#"{{"time": {t}, "name": "{name}", "data": {data}}}"#)
+    }
+
+    /// A packet_sent with header `{"packet_type": ty, "packet_number": 0}`
+    /// and `rest`: more fields of `data`, or "".
+    fn sent(ty: &str, rest: &str) -> String {
+        let rest = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(", {rest}")
+        };
+        ev(
+            1.0,
+            "quic:packet_sent",
+            &format!(r#"{{"header": {{"packet_type": "{ty}", "packet_number": 0}}{rest}}}"#),
+        )
+    }
+
+    /// A 1-RTT packet_sent with these frames.
+    fn with_frames(frames: &str) -> String {
+        sent(
+            "1RTT",
+            &format!(r#""raw": {{"length": 1000}}, "frames": [{frames}]"#),
+        )
+    }
+
+    fn split(head: u64, payload: u64, prefix_missing: bool) -> Option<Split> {
+        Some(Split {
+            head,
+            payload,
+            prefix_missing,
+        })
+    }
+
+    #[test]
+    fn packets_are_split_into_segments_by_type() {
+        // spec §5.9; 60 bytes of raw.data.
+        let data = "00".repeat(60);
+        let f = file(&[
+            &sent("1RTT", r#""raw": {"length": 1252, "payload_length": 1200}"#),
+            &sent(
+                "initial",
+                r#""raw": {"length": 1200, "payload_length": 1182}"#,
+            ),
+            &sent(
+                "handshake",
+                r#""raw": {"length": 100, "payload_length": 80}"#,
+            ),
+            &sent("0RTT", r#""raw": {"length": 50, "payload_length": 33}"#),
+            &sent(
+                "initial",
+                &format!(r#""raw": {{"data": "{data}", "payload_length": 20}}"#),
+            ),
+            &sent("retry", r#""raw": {"length": 100, "payload_length": 50}"#),
+            &sent(
+                "version_negotiation",
+                r#""raw": {"length": 100, "payload_length": 50}"#,
+            ),
+            &sent(
+                "stateless_reset",
+                r#""raw": {"length": 100, "payload_length": 50}"#,
+            ),
+            &sent("unknown", r#""raw": {"length": 100, "payload_length": 50}"#),
+            &sent(
+                "x:custom",
+                r#""raw": {"length": 100, "payload_length": 50}"#,
+            ),
+            &sent("1RTT", r#""raw": {"length": 1252}"#),
+            &sent("1RTT", ""),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        let splits: Vec<_> = w.packets.iter().map(|p| p.split).collect();
+        assert_eq!(
+            splits,
+            vec![
+                split(1252 - 1200 - 16, 1200, false),
+                split(2, 1182, true),
+                split(4, 80, true),
+                split(1, 33, true),
+                // Sized from raw.data: the whole packet, so the whole header.
+                split(60 - 20 - 16, 20, false),
+                None,
+                None,
+                None,
+                None,
+                None,
+                // No payload_length.
+                None,
+                None,
+            ]
+        );
+        let lengths: Vec<_> = w.packets.iter().map(|p| p.length).collect();
+        assert_eq!(lengths[4], Some(60));
+        assert_eq!(lengths[11], None);
+        assert_eq!(w.packets[9].packet_type, PacketType::Extension(0));
+        assert_eq!(w.packets[9].packet_type.name(&w.extensions), "x:custom");
+        assert_eq!(w.packets[3].packet_type.name(&w.extensions), "0RTT");
+        // The packet without a length is still kept, for the Streams view.
+        assert_eq!(w.packets.len(), 12);
+        assert_eq!(w.warnings.count(WarningKind::PacketNoLength), 1);
+        assert_eq!(w.warnings.total(), 1, "{:?}", w.warnings);
+    }
+
+    #[test]
+    fn a_long_header_packet_number_must_be_1_to_4_bytes() {
+        // quic-events-14 §8.8 makes raw.length the Length field; picoquic
+        // logs the whole packet there: 1216 − 1186 − 16 = 14 bytes.
+        let f = file(&[
+            &sent(
+                "initial",
+                r#""raw": {"length": 1216, "payload_length": 1186}"#,
+            ),
+            &sent(
+                "handshake",
+                r#""raw": {"length": 116, "payload_length": 100}"#,
+            ),
+            &sent("0RTT", r#""raw": {"length": 121, "payload_length": 100}"#),
+            &sent(
+                "handshake",
+                r#""raw": {"length": 120, "payload_length": 100}"#,
+            ),
+            // 1-RTT has no such rule: its raw.length is the whole packet.
+            &sent("1RTT", r#""raw": {"length": 1216, "payload_length": 1186}"#),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        let splits: Vec<_> = w.packets.iter().map(|p| p.split).collect();
+        assert_eq!(
+            splits,
+            vec![
+                None,
+                None,
+                None,
+                split(4, 100, true),
+                split(14, 1186, false)
+            ]
+        );
+        assert_eq!(w.packets[0].length, Some(1216));
+        assert_eq!(w.warnings.count(WarningKind::PacketNumberSize), 3);
+        assert_eq!(w.warnings.total(), 3);
+    }
+
+    #[test]
+    fn lengths_below_payload_plus_tag_get_no_split() {
+        let f = file(&[
+            &sent("1RTT", r#""raw": {"length": 100, "payload_length": 90}"#),
+            &sent("initial", r#""raw": {"length": 100, "payload_length": 85}"#),
+            &sent(
+                "handshake",
+                r#""raw": {"data": "00112233", "payload_length": 0}"#,
+            ),
+            &sent(
+                "1RTT",
+                r#""raw": {"length": 10, "payload_length": "18446744073709551615"}"#,
+            ),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        assert!(w.packets.iter().all(|p| p.split.is_none()));
+        assert_eq!(w.warnings.count(WarningKind::PacketLengths), 4);
+        assert_eq!(w.warnings.total(), 4);
+    }
+
+    #[test]
+    fn frames_are_sized_by_their_type() {
+        let f = file(&[&with_frames(
+            r#"{"frame_type": "padding", "raw": {"payload_length": 30}},
+            {"frame_type": "padding", "raw": {"length": 30}},
+            {"frame_type": "padding"},
+            {"frame_type": "stream", "stream_id": 4, "offset": 100, "fin": true, "raw": {"length": 50, "data": "0011"}},
+            {"frame_type": "stream", "stream_id": "8", "raw": {"data": "0a0b0c"}},
+            {"frame_type": "crypto", "offset": 0, "raw": {"length": 300, "data": "00"}},
+            {"frame_type": "crypto", "offset": 0, "raw": {"data": "0011"}},
+            {"frame_type": "crypto", "offset": 0},
+            {"frame_type": "datagram", "raw": {"length": 9, "data": "00"}},
+            {"frame_type": "datagram", "raw": {"data": "0011"}},
+            {"frame_type": "ack", "acked_ranges": [[0]], "raw": {"length": 7}},
+            {"frame_type": "ping", "raw": {"data": "01"}},
+            {"frame_type": "x:custom", "raw": {"length": 12}},
+            {"frame_type": "max_data"}"#,
+        )]);
+        let w = wire(&f, Direction::Sent);
+        let sizes: Vec<_> = w.frames.iter().map(|f| f.size).collect();
+        assert_eq!(
+            sizes,
+            vec![
+                Some(30),
+                None,
+                None,
+                Some(50),
+                None,
+                Some(300),
+                None,
+                None,
+                Some(9),
+                None,
+                Some(7),
+                Some(1),
+                Some(12),
+                None
+            ]
+        );
+        let names: Vec<_> = w
+            .frames
+            .iter()
+            .map(|f| f.frame_type.name(&w.extensions))
+            .collect();
+        assert_eq!(names[3], "stream");
+        assert_eq!(names[12], "x:custom");
+        assert_eq!(names[13], "max_data");
+        assert_eq!(
+            w.streams,
+            vec![
+                StreamPart {
+                    frame: 3,
+                    packet: 0,
+                    stream_id: 4,
+                    offset: 100,
+                    length: Some(50),
+                    fin: true
+                },
+                // offset defaults to 0 and fin to false (§8.13.9).
+                StreamPart {
+                    frame: 4,
+                    packet: 0,
+                    stream_id: 8,
+                    offset: 0,
+                    length: None,
+                    fin: false
+                },
+            ]
+        );
+        assert_eq!(w.packets[0].frames, 0..14);
+        assert!(w.frames.iter().all(|f| f.row == w.packets[0].row));
+        // §8.13.7: "The length field of the CRYPTO frame MUST be logged in
+        // the qlog raw.length field."
+        assert_eq!(w.warnings.count(WarningKind::CryptoNoLength), 2);
+        assert_eq!(w.warnings.total(), 2);
+    }
+
+    #[test]
+    fn a_bad_frame_costs_only_itself() {
+        let f = file(&[&with_frames(
+            r#"5,
+            ["stream", 0],
+            {"frame_type": "stream", "frame_type": "stream", "stream_id": 0},
+            {"frame_type": "stream", "raw": {"length": 5}},
+            {"frame_type": "stream", "stream_id": "x"},
+            {"frame_type": "stream", "stream_id": 0, "offset": null},
+            {"frame_type": "ack", "raw": null},
+            {"frame_type": "ack", "raw": {"length": -1}},
+            {"frame_type": "ping", "raw": {"payload_length": null}},
+            {"frame_type": 1e400, "raw": {"length": 3}},
+            {"raw": {"length": 4}},
+            {"frame_type": "stream", "stream_id": 0, "raw": {"length": 2}, "x": [1e400]}"#,
+        )]);
+        let w = wire(&f, Direction::Sent);
+        assert_eq!(w.warnings.count(WarningKind::MalformedEventData), 9);
+        assert_eq!(w.warnings.total(), 9);
+        let kept: Vec<_> = w
+            .frames
+            .iter()
+            .map(|f| (f.frame_type.name(&w.extensions), f.size))
+            .collect();
+        // A frame_type that is not a string, or none, is an extension (Figure 53).
+        assert_eq!(
+            kept,
+            vec![("?", Some(3)), ("?", Some(4)), ("stream", Some(2))]
+        );
+        assert_eq!(w.packets.len(), 1);
+    }
+
+    #[test]
+    fn explicit_nulls_and_missing_headers_skip_the_packet() {
+        // `? key: T` allows absence, never null (spec §9.2).
+        let f = file(&[
+            &ev(1.0, "quic:packet_sent", r#"{"header": null}"#),
+            &ev(
+                1.0,
+                "quic:packet_sent",
+                r#"{"header": {"packet_type": "1RTT", "packet_number": null}}"#,
+            ),
+            &sent("1RTT", r#""raw": null"#),
+            &sent("1RTT", r#""raw": {"length": null}"#),
+            &sent("1RTT", r#""raw": {"length": 9, "payload_length": null}"#),
+            &sent("1RTT", r#""frames": null"#),
+            &sent("1RTT", r#""frames": "bad""#),
+            &ev(1.0, "quic:packet_sent", r#"{"raw": {"length": 9}}"#),
+            &sent("1RTT", r#""raw": {"length": 9}, "frames": []"#),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        assert_eq!(w.warnings.count(WarningKind::MalformedEventData), 7);
+        assert_eq!(w.warnings.count(WarningKind::PacketHeaderMissing), 1);
+        assert_eq!(w.warnings.total(), 8);
+        assert_eq!(w.packets.len(), 1);
+        assert_eq!(w.packets[0].frames, 0..0);
+    }
+
+    #[test]
+    fn a_direction_reads_its_own_packets_of_one_group() {
+        let f = file(&[
+            r#"{"time": 10, "name": "quic:packet_received", "data": {"header": {"packet_type": "initial", "packet_number": 3}, "raw": {"length": 1200}}}"#,
+            r#"{"time": 12, "name": "quic:packet_sent", "path_id": 2, "data": {"header": {"packet_type": "1RTT", "packet_number": "9"}, "raw": {"length": 50}}}"#,
+            r#"{"time": 13, "name": "quic:packet_sent", "group_id": "b", "data": {"header": {"packet_type": "1RTT", "packet_number": 1}, "raw": {"length": 60}}}"#,
+            r#"{"time": 15, "name": "quic:packet_sent", "data": {"header": {"packet_type": "retry"}, "raw": {"length": 70}}}"#,
+            r#"{"time": 16, "name": "quic:frames_created", "data": {"frames": []}}"#,
+        ]);
+        let w = wire(&f, Direction::Sent);
+        let got: Vec<_> = w
+            .packets
+            .iter()
+            .map(|p| (p.row, p.t, p.number, p.path_id, p.length))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (1, 2.0, Some(9), Some(2), Some(50)),
+                (3, 5.0, None, None, Some(70))
+            ]
+        );
+        let w = wire(&f, Direction::Received);
+        assert_eq!(w.packets.len(), 1);
+        assert_eq!(w.packets[0].packet_type, PacketType::Initial);
+        assert_eq!((w.packets[0].t, w.packets[0].number), (0.0, Some(3)));
+        assert!(w.warnings.is_empty());
+    }
+
+    #[test]
+    fn invalid_utf8_fails_only_the_strings_that_are_read() {
+        let f = file(&[
+            &with_frames(
+                r#"{"frame_type": "x:ext", "blob": "@@"}, {"frame_type": "a@@"}, {"frame_type": "ping"}"#,
+            ),
+            &sent("1RTT@@", r#""raw": {"length": 9}"#),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        assert_eq!(w.warnings.count(WarningKind::MalformedEventData), 2);
+        assert_eq!(w.warnings.total(), 2);
+        assert_eq!(w.packets.len(), 1);
+        let names: Vec<_> = w
+            .frames
+            .iter()
+            .map(|f| f.frame_type.name(&w.extensions))
+            .collect();
+        assert_eq!(names, vec!["x:ext", "ping"]);
+        // U+FFFD means bad bytes only when the event was decoded lossily.
+        let f = file(&[&with_frames("{\"frame_type\": \"x:\u{FFFD}\"}")]);
+        let w = wire(&f, Direction::Sent);
+        assert!(w.warnings.is_empty());
+        assert_eq!(w.frames[0].frame_type.name(&w.extensions), "x:\u{FFFD}");
+    }
+}
