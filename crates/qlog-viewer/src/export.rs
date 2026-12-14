@@ -25,6 +25,14 @@ pub fn svg(shapes: &[ClippedShape], view: Rect) -> String {
     let mut open: Option<usize> = None;
     for cs in shapes {
         let clip = cs.clip_rect.intersect(view);
+        let t = cs.transform_after_tessellation;
+        // Nothing of this shape can show: its clip is empty (`Rect::NOTHING`
+        // intersects to infinities) or its transform is not a number.
+        if !(finite_rect(clip) && clip.width() > 0.0 && clip.height() > 0.0)
+            || !fin(&[t.translation.x, t.translation.y, t.scaling])
+        {
+            continue;
+        }
         let id = match clips.iter().position(|r| *r == clip) {
             Some(id) => id,
             None => {
@@ -35,8 +43,8 @@ pub fn svg(shapes: &[ClippedShape], view: Rect) -> String {
                     r#"<defs><clipPath id="c{id}"><rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}"/></clipPath></defs>"#,
                     clip.min.x,
                     clip.min.y,
-                    clip.width().max(0.0),
-                    clip.height().max(0.0),
+                    clip.width(),
+                    clip.height(),
                 );
                 id
             }
@@ -50,7 +58,6 @@ pub fn svg(shapes: &[ClippedShape], view: Rect) -> String {
         }
         // A transform applied after tessellation (a popup scaling in, say)
         // becomes an SVG transform: scale, then translate.
-        let t = cs.transform_after_tessellation;
         if t == TSTransform::IDENTITY {
             shape(&mut out, &cs.shape);
         } else {
@@ -70,6 +77,21 @@ pub fn svg(shapes: &[ClippedShape], view: Rect) -> String {
     out
 }
 
+/// Whether every number is finite: SVG has no "inf" or "NaN".
+fn fin(v: &[f32]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+fn finite_rect(r: Rect) -> bool {
+    fin(&[r.min.x, r.min.y, r.max.x, r.max.y])
+}
+
+fn finite_pos(p: &[Pos2]) -> bool {
+    p.iter().all(|p| fin(&[p.x, p.y]))
+}
+
+/// Shapes with a non-finite coordinate, radius or angle, or a negative
+/// radius, are skipped: SVG cannot write them.
 fn shape(out: &mut String, s: &Shape) {
     match s {
         Shape::Noop => {}
@@ -79,6 +101,9 @@ fn shape(out: &mut String, s: &Shape) {
             }
         }
         Shape::Circle(c) => {
+            if !(finite_pos(&[c.center]) && fin(&[c.radius, c.stroke.width]) && c.radius >= 0.0) {
+                return;
+            }
             let _ = writeln!(
                 out,
                 r#"<circle cx="{:.2}" cy="{:.2}" r="{:.2}" {} {}/>"#,
@@ -90,6 +115,13 @@ fn shape(out: &mut String, s: &Shape) {
             );
         }
         Shape::Ellipse(e) => {
+            let ok = finite_pos(&[e.center])
+                && fin(&[e.radius.x, e.radius.y, e.angle, e.stroke.width])
+                && e.radius.x >= 0.0
+                && e.radius.y >= 0.0;
+            if !ok {
+                return;
+            }
             let _ = writeln!(
                 out,
                 r#"<ellipse cx="{:.2}" cy="{:.2}" rx="{:.2}" ry="{:.2}" transform="rotate({:.2} {:.2} {:.2})" {} {}/>"#,
@@ -105,6 +137,9 @@ fn shape(out: &mut String, s: &Shape) {
             );
         }
         Shape::LineSegment { points, stroke: s } => {
+            if !finite_pos(points) {
+                return;
+            }
             let _ = writeln!(
                 out,
                 r#"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" {}/>"#,
@@ -126,6 +161,9 @@ fn shape(out: &mut String, s: &Shape) {
             path(out, &pts, true, b.fill, &PathStroke::from(b.stroke));
         }
         Shape::Rect(r) => {
+            if !finite_rect(r.rect) {
+                return;
+            }
             let c = r.corner_radius;
             let radius =
                 (f32::from(c.nw) + f32::from(c.ne) + f32::from(c.sw) + f32::from(c.se)) / 4.0;
@@ -134,8 +172,8 @@ fn shape(out: &mut String, s: &Shape) {
                 r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="{:.2}" {} {}/>"#,
                 r.rect.min.x,
                 r.rect.min.y,
-                r.rect.width(),
-                r.rect.height(),
+                r.rect.width().max(0.0),
+                r.rect.height().max(0.0),
                 radius,
                 paint("fill", r.fill),
                 stroke(r.stroke.width, r.stroke.color),
@@ -145,6 +183,9 @@ fn shape(out: &mut String, s: &Shape) {
         Shape::Mesh(m) => mesh(out, m),
         Shape::QuadraticBezier(q) => {
             let [a, b, c] = q.points;
+            if !finite_pos(&q.points) {
+                return;
+            }
             let d = format!(
                 "M {:.2} {:.2} Q {:.2} {:.2} {:.2} {:.2}{}",
                 a.x,
@@ -159,6 +200,9 @@ fn shape(out: &mut String, s: &Shape) {
         }
         Shape::CubicBezier(cb) => {
             let [a, b, c, e] = cb.points;
+            if !finite_pos(&cb.points) {
+                return;
+            }
             let d = format!(
                 "M {:.2} {:.2} C {:.2} {:.2} {:.2} {:.2} {:.2} {:.2}{}",
                 a.x,
@@ -185,6 +229,9 @@ fn path(out: &mut String, pts: &[Pos2], closed: bool, fill: Color32, s: &PathStr
     let Some((first, rest)) = pts.split_first() else {
         return;
     };
+    if !finite_pos(pts) {
+        return;
+    }
     let mut d = format!("M {:.2} {:.2}", first.x, first.y);
     for p in rest {
         let _ = write!(d, " L {:.2} {:.2}", p.x, p.y);
@@ -234,6 +281,9 @@ fn text(out: &mut String, t: &TextShape) {
     if section_of.len() != glyph_count {
         section_of = vec![0; glyph_count];
     }
+    if !(finite_pos(&[t.pos]) && fin(&[t.angle, t.opacity_factor])) {
+        return;
+    }
     let rotate = if t.angle == 0.0 {
         String::new()
     } else {
@@ -256,7 +306,8 @@ fn text(out: &mut String, t: &TextShape) {
                 j += 1;
             }
             let run: String = glyphs[i..j].iter().map(|g| g.chr).collect();
-            if !run.trim().is_empty() {
+            let at = [row.pos, glyphs[i].pos];
+            if !run.trim().is_empty() && finite_pos(&at) {
                 let format = sections.get(sec).map(|s| &s.format);
                 let size = format.map_or(12.0, |f| f.font_id.size);
                 let family = match format.map(|f| &f.font_id.family) {
@@ -300,6 +351,9 @@ fn mesh(out: &mut String, m: &Mesh) {
         let [a, b, c] = v[..] else {
             continue;
         };
+        if !finite_pos(&[a.pos, b.pos, c.pos]) {
+            continue;
+        }
         let mut sum = [0u32; 4];
         for vert in [a, b, c] {
             for (s, x) in sum.iter_mut().zip(vert.color.to_srgba_unmultiplied()) {
@@ -336,7 +390,7 @@ fn paint(attr: &str, c: Color32) -> String {
 }
 
 fn stroke(width: f32, color: Color32) -> String {
-    if width <= 0.0 || color.a() == 0 {
+    if !(width > 0.0 && width.is_finite()) || color.a() == 0 {
         return r#"stroke="none""#.to_owned();
     }
     format!(r#"{} stroke-width="{width:.2}""#, paint("stroke", color))
@@ -634,5 +688,80 @@ mod tests {
             "{s}"
         );
         assert_eq!(s.matches("<path").count(), 1);
+    }
+
+    /// No "inf", "NaN" or negative size anywhere in an SVG.
+    fn assert_clean(svg: &str) {
+        for bad in ["inf", "NaN", "=\"-"] {
+            assert!(!svg.contains(bad), "{bad} in {svg}");
+        }
+    }
+
+    #[test]
+    fn non_finite_and_negative_geometry_is_never_written() {
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 50.0));
+        let line = |a: Pos2, b: Pos2| Shape::LineSegment {
+            points: [a, b],
+            stroke: Stroke::new(1.0, Color32::RED),
+        };
+        let circle = Shape::Circle(CircleShape::filled(pos2(1.0, 1.0), 2.0, Color32::RED));
+        let mut shapes = vec![
+            // A clip that is nothing, and one that misses the view.
+            ClippedShape::new(Rect::NOTHING, circle.clone()),
+            ClippedShape::new(
+                Rect::from_min_size(pos2(500.0, 500.0), vec2(10.0, 10.0)),
+                circle.clone(),
+            ),
+            clipped(line(pos2(0.0, 0.0), pos2(f32::NAN, 4.0))),
+            clipped(line(pos2(0.0, 0.0), pos2(f32::INFINITY, 4.0))),
+            clipped(Shape::Circle(CircleShape::filled(
+                pos2(1.0, 1.0),
+                f32::INFINITY,
+                Color32::RED,
+            ))),
+            clipped(Shape::Circle(CircleShape::filled(
+                pos2(1.0, 1.0),
+                -3.0,
+                Color32::RED,
+            ))),
+            clipped(Shape::line(
+                vec![pos2(0.0, 0.0), pos2(f32::NAN, 1.0)],
+                Stroke::new(1.0, Color32::WHITE),
+            )),
+            clipped(Shape::Rect(RectShape::filled(
+                Rect::from_min_max(pos2(10.0, 10.0), pos2(4.0, 2.0)),
+                0.0,
+                Color32::BLUE,
+            ))),
+            clipped(Shape::Rect(RectShape::filled(
+                Rect::NOTHING,
+                0.0,
+                Color32::BLUE,
+            ))),
+            clipped(line(pos2(0.0, 0.0), pos2(1.0, 1.0))),
+        ];
+        // A stroke width that is NaN, and a non-finite transform.
+        shapes.push(clipped(Shape::LineSegment {
+            points: [pos2(0.0, 0.0), pos2(1.0, 1.0)],
+            stroke: Stroke::new(f32::NAN, Color32::RED),
+        }));
+        let mut t = clipped(circle);
+        t.transform_after_tessellation = TSTransform::new(vec2(f32::NAN, 0.0), 1.0);
+        shapes.push(t);
+        let s = svg(&shapes, view);
+        assert_clean(&s);
+        // Only the good line and the line with the NaN width are written.
+        assert_eq!(s.matches("<line").count(), 2, "{s}");
+        assert!(s.contains(r#"stroke="none""#));
+        assert_eq!(s.matches("<circle").count(), 0, "{s}");
+        assert_eq!(s.matches("<clipPath").count(), 1, "{s}");
+        // A negative-size rect is written with no size, not a negative one.
+        let r = one(Shape::Rect(RectShape::filled(
+            Rect::from_min_max(pos2(10.0, 10.0), pos2(4.0, 2.0)),
+            0.0,
+            Color32::BLUE,
+        )));
+        assert_clean(&r);
+        assert!(r.contains(r#"width="0.00" height="0.00""#), "{r}");
     }
 }
