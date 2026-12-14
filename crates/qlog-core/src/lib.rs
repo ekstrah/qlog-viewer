@@ -11,6 +11,7 @@ pub mod lod;
 pub mod num;
 pub mod quic;
 mod seq;
+pub mod sequence;
 pub mod synth;
 pub mod trace;
 mod walker;
