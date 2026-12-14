@@ -2021,6 +2021,157 @@ mod tests {
         assert_eq!(app.ticks_on, BTreeSet::from(["x:elsewhere".to_owned()]));
     }
 
+    /// Every text the frame drew, with its rect.
+    fn drawn_texts(out: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => {}
+            }
+        }
+        let mut out_v = Vec::new();
+        for c in &out.shapes {
+            walk(&c.shape, &mut out_v);
+        }
+        out_v
+    }
+
+    #[test]
+    fn a_sequence_warning_opens_the_raw_text_of_the_lanes_own_file() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/picoquic/single-path");
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![dir.join("client.qlog"), dir.join("server.qlog")]);
+        // The client file is the selected one.
+        assert_eq!(app.selection.map(|s| s.file), Some(0));
+        app.seq.partner = Some(TraceRef {
+            file: 1,
+            trace: 0,
+            group: 0,
+        });
+        let lanes = app.sequence_lanes().unwrap();
+        assert!(lanes[0].is_some() && lanes[1].is_some());
+        let d = ready_diagram(&mut app, &ctx, lanes);
+        let server = lanes[1].unwrap();
+        assert_eq!(server.file, 1);
+        let (_, entry) = d.lanes[1]
+            .as_ref()
+            .unwrap()
+            .warnings
+            .iter()
+            .next()
+            .expect("the server trace has a DropTrigger warning");
+        let offset = entry.offsets[0];
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                events,
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.warnings_ui(ui));
+            });
+            full.textures_delta.clear();
+            drawn_texts(&full)
+        };
+        let texts = frame(&mut app, vec![]);
+        assert!(
+            texts
+                .iter()
+                .any(|(t, _)| t.starts_with("[sequence server]")),
+            "{texts:?}"
+        );
+        let link = format!("@{offset}");
+        // The link follows the message in one wrapped row: the galley spans
+        // the row, and the link is at its end.
+        let row = texts
+            .iter()
+            .find(|(t, _)| *t == link)
+            .unwrap_or_else(|| panic!("no {link} in {texts:?}"))
+            .1;
+        let at = egui::pos2(row.max.x - 4.0, row.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(at), button(true)]);
+        frame(&mut app, vec![button(false)]);
+        let snippet = |fi: usize| {
+            let FileState::Loaded(f) = &app.files[fi].state else {
+                panic!("not loaded");
+            };
+            let b = f.bytes();
+            let start = (offset as usize).min(b.len());
+            let end = (start + RAW_SNIPPET).min(b.len());
+            String::from_utf8_lossy(&b[start..end]).into_owned()
+        };
+        assert_ne!(snippet(0), snippet(1));
+        let Detail::Raw { offset: got, text } = &app.detail else {
+            panic!("the link opened nothing");
+        };
+        assert_eq!(*got, offset);
+        assert_eq!(*text, snippet(1));
+    }
+
+    #[test]
+    fn finishing_a_sequence_job_requests_a_repaint() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/picoquic/single-path");
+        // The loader gets its own context, so its late wake-up cannot be
+        // taken for the job's.
+        let load_ctx = egui::Context::default();
+        let ctx = egui::Context::default();
+        let mut app = App::new(
+            &load_ctx,
+            vec![dir.join("client.qlog"), dir.join("server.qlog")],
+        );
+        let start = std::time::Instant::now();
+        let timed_out = || assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+        let settle = || {
+            for _ in 0..5 {
+                ctx.run_ui(Default::default(), |_| {})
+                    .textures_delta
+                    .clear();
+            }
+            assert!(!ctx.has_requested_repaint());
+        };
+        while !app
+            .files
+            .iter()
+            .all(|f| matches!(f.state, FileState::Loaded(_)))
+        {
+            timed_out();
+            app.poll_loaders(&load_ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        settle();
+        app.focus(0);
+        let lanes = app.sequence_lanes().unwrap();
+        assert!(matches!(
+            app.diagram(&ctx, lanes),
+            Some(Derived::Running(_))
+        ));
+        // Only the job's own wake-up can raise a request now. It comes after
+        // the result is sent, so the result is ready when it appears.
+        while !ctx.has_requested_repaint() {
+            timed_out();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        settle();
+        assert!(matches!(app.diagram(&ctx, lanes), Some(Derived::Ready(_))));
+        assert!(ctx.has_requested_repaint());
+    }
+
     #[test]
     fn the_tick_names_are_built_once_per_diagram() {
         let dir =
