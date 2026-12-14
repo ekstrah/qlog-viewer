@@ -106,6 +106,9 @@ struct SequenceTab {
     /// pair replaces it, dropping its diagram, or its job and so the
     /// result. Closing a file changes the file indices, so it clears this.
     diagram: Option<(Lanes, Derived<Diagram>)>,
+    /// The Ticks menu's names for the diagram of those lanes, sorted: built
+    /// once, not every frame.
+    tick_names: Option<(Lanes, Vec<String>)>,
     view: ViewState,
     /// The lanes `view` was set up for: another pair starts with no manual
     /// offset.
@@ -442,6 +445,7 @@ impl App {
                 move || wake.request_repaint(),
             );
             // As for the congestion view: not polled in this call.
+            self.seq.tick_names = None;
             return Some(&shown.insert((lanes, Derived::Running(job))).1);
         }
         let (_, entry) = shown.as_mut()?;
@@ -583,7 +587,12 @@ impl App {
 
     /// θ, how it was chosen and the manual offset; the match counts; the
     /// tick filter (spec §6.4).
-    fn sequence_info(&mut self, ui: &mut egui::Ui, d: &Diagram) {
+    fn sequence_info(&mut self, ui: &mut egui::Ui, lanes: Lanes, d: &Diagram) {
+        let cached = &mut self.seq.tick_names;
+        if cached.as_ref().is_some_and(|(l, _)| *l != lanes) {
+            *cached = None;
+        }
+        let (_, names) = cached.get_or_insert_with(|| (lanes, tick_names(d)));
         ui.horizontal_wrapped(|ui| {
             if let Some(a) = d.alignment {
                 ui.label(alignment_text(&a));
@@ -595,7 +604,7 @@ impl App {
                         .suffix(" ms"),
                 );
             }
-            ticks_menu(ui, &tick_names(d), &mut self.ticks_on);
+            ticks_menu(ui, names, &mut self.ticks_on);
         });
         if d.is_merged() {
             for (dir, s) in ["client → server", "server → client"].iter().zip(d.stats) {
@@ -644,7 +653,7 @@ impl App {
             }
             Some(Derived::Ready(d)) => Arc::clone(d),
         };
-        self.sequence_info(ui, &d);
+        self.sequence_info(ui, lanes, &d);
         let files = lanes.map(|r| r.and_then(|r| Some((Arc::clone(self.trace_of(r)?.0), r))));
         let titles = [0, 1].map(|lane| {
             let side = if lane == 0 { "client" } else { "server" };
@@ -1199,7 +1208,7 @@ fn save_dialog(kind: &str, ext: &str, name: &str) -> Option<PathBuf> {
 
 /// The names the Ticks menu lists for `d` (decision 19): every event name of
 /// its traces but the four packet events, which are arrows and markers.
-fn tick_names(d: &Diagram) -> BTreeSet<&str> {
+fn tick_names(d: &Diagram) -> Vec<String> {
     let packets = [
         "quic:packet_sent",
         "quic:packet_received",
@@ -1210,8 +1219,10 @@ fn tick_names(d: &Diagram) -> BTreeSet<&str> {
         .iter()
         .flatten()
         .flat_map(|e| &e.names)
-        .map(String::as_str)
-        .filter(|n| !packets.contains(n))
+        .filter(|n| !packets.contains(&n.as_str()))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -1222,7 +1233,7 @@ fn tick_names(d: &Diagram) -> BTreeSet<&str> {
 /// the menu is open, where each name's checkbox is.
 fn ticks_menu(
     ui: &mut egui::Ui,
-    names: &BTreeSet<&str>,
+    names: &[String],
     on: &mut BTreeSet<String>,
 ) -> (egui::Response, Option<Vec<egui::Rect>>) {
     use egui::containers::menu::{MenuButton, MenuConfig};
@@ -1236,15 +1247,17 @@ fn ticks_menu(
                 turn_all(on, names, false);
             }
         });
+        // Rows of equal height: only the visible ones are laid out.
+        let row = ui.spacing().interact_size.y;
         egui::ScrollArea::vertical()
             .max_height(TICKS_MENU_HEIGHT)
-            .show(ui, |ui| {
+            .show_rows(ui, row, names.len(), |ui, rows| {
                 let mut boxes = Vec::new();
-                for &name in names {
+                for name in &names[rows] {
                     let mut checked = on.contains(name);
                     let r = ui.checkbox(&mut checked, name);
                     if r.changed() {
-                        turn_all(on, &BTreeSet::from([name]), checked);
+                        turn_all(on, std::slice::from_ref(name), checked);
                     }
                     boxes.push(r.rect);
                 }
@@ -1257,10 +1270,10 @@ fn ticks_menu(
 
 /// Turns the tick names `names` on or off in `on`; other names stay as they
 /// are.
-fn turn_all(on: &mut BTreeSet<String>, names: &BTreeSet<&str>, show: bool) {
-    for &n in names {
+fn turn_all(on: &mut BTreeSet<String>, names: &[String], show: bool) {
+    for n in names {
         if show {
-            on.insert(n.to_owned());
+            on.insert(n.clone());
         } else {
             on.remove(n);
         }
@@ -1979,8 +1992,9 @@ mod tests {
         assert_eq!(app.seq.view_for, Some(lanes));
         // The menu lists the client's names but the packet events.
         let names = tick_names(&d);
-        assert!(names.contains("quic:recovery_metrics_updated") && names.contains("loglevel:info"));
-        assert!(!names.contains("quic:packet_sent") && !names.contains("quic:packet_received"));
+        let has = |n: &str| names.iter().any(|x| x == n);
+        assert!(has("quic:recovery_metrics_updated") && has("loglevel:info"));
+        assert!(!has("quic:packet_sent") && !has("quic:packet_received"));
         // All, then one more name that only another trace might have.
         turn_all(&mut app.ticks_on, &names, true);
         app.ticks_on.insert("x:elsewhere".into());
@@ -2008,9 +2022,54 @@ mod tests {
     }
 
     #[test]
+    fn the_tick_names_are_built_once_per_diagram() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/picoquic/single-path");
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![dir.join("client.qlog"), dir.join("server.qlog")]);
+        app.tab = Tab::Sequence;
+        let frame = |app: &mut App| {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.central_ui(ui));
+            });
+            full.textures_delta.clear();
+        };
+        let lanes = app.sequence_lanes().unwrap();
+        ready_diagram(&mut app, &ctx, lanes);
+        frame(&mut app);
+        let (l, names) = app.seq.tick_names.as_mut().expect("built with the diagram");
+        assert_eq!(*l, lanes);
+        assert!(!names.is_empty());
+        // A marker that a rebuild would remove survives further frames.
+        names.push("marker".into());
+        frame(&mut app);
+        frame(&mut app);
+        assert!(
+            app.seq
+                .tick_names
+                .as_ref()
+                .unwrap()
+                .1
+                .contains(&"marker".to_owned())
+        );
+        // Another pair gets its own names.
+        app.select(Selection {
+            file: 1,
+            trace: 0,
+            group: Some(0),
+        });
+        let server = app.sequence_lanes().unwrap();
+        ready_diagram(&mut app, &ctx, server);
+        frame(&mut app);
+        let (l, names) = app.seq.tick_names.as_ref().unwrap();
+        assert_eq!(*l, server);
+        assert!(!names.contains(&"marker".to_owned()));
+    }
+
+    #[test]
     fn the_ticks_menu_stays_open_while_names_are_checked() {
         let ctx = egui::Context::default();
-        let names = BTreeSet::from(["a:x", "b:y", "c:z"]);
+        let names = ["a:x", "b:y", "c:z"].map(String::from);
         let mut on = BTreeSet::new();
         let mut frame = |events: Vec<egui::Event>| {
             let input = egui::RawInput {
