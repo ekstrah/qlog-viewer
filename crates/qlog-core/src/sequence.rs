@@ -1,13 +1,19 @@
 //! Sequence diagram data (spec §6.4): the client and server lanes, packets
 //! matched across two traces, and the clock alignment between them.
 
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::sync::Arc;
+
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 use crate::LoadedFile;
 use crate::congestion::{Decoded, Header, Parsed, each};
 use crate::filter;
 use crate::head::ReferenceTime;
 use crate::index::DEFAULT_GROUP;
+use crate::num::Uint64;
 use crate::quic::{PacketNumberSpace, present};
 use crate::trace::{Trace, VantagePoint, VantagePointFlow, VantagePointType};
 use crate::warnings::{WarningKind, Warnings};
@@ -317,6 +323,322 @@ pub fn derive_endpoint(file: &LoadedFile, trace: &Trace, group: u32) -> Endpoint
         });
     }
     e
+}
+
+/// How an arrow is drawn (spec §6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrowKind {
+    /// A send whose far end has no timestamp: one-sided mode, or a packet
+    /// that cannot be matched (no packet number space, or no
+    /// `packet_number`). The far end is dashed, at a fixed slope.
+    Sent,
+    /// The same, for a receive.
+    Received,
+    /// A send and its first receive.
+    Matched,
+    /// A further receive of a matched send; flagged (spec §6.4).
+    Duplicate,
+    /// Merged mode: sent, never received. It ends partway with ✕; `lost`
+    /// when the sender logged `quic:packet_lost` for it.
+    Unreceived { lost: bool },
+    /// Merged mode: received, with no matching send. Dashed from the
+    /// sender's lane.
+    Unsent,
+}
+
+/// One arrow, anchored on the lane whose clock `t` is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arrow {
+    /// The send, or for [`ArrowKind::Received`] and [`ArrowKind::Unsent`]
+    /// the receive.
+    pub t: f64,
+    /// The index row of that event in its lane's trace.
+    pub row: u32,
+    /// The receive of a matched or duplicate arrow, on the other lane's
+    /// clock and in the other lane's trace.
+    pub far: Option<Mark>,
+    pub kind: ArrowKind,
+}
+
+impl Arrow {
+    /// Whether the arrow leaves its anchor lane (a send) rather than
+    /// entering it (a receive).
+    pub fn leaves(&self) -> bool {
+        !matches!(self.kind, ArrowKind::Received | ArrowKind::Unsent)
+    }
+}
+
+/// What matching found in one direction of a merged pair.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MatchStats {
+    /// Sends with a receive.
+    pub matched: u64,
+    /// Receives after the first of one send.
+    pub duplicates: u64,
+    /// Sends never received.
+    pub unreceived: u64,
+    /// Of those, the ones the sender declared lost.
+    pub lost: u64,
+    /// Receives with no send.
+    pub unsent: u64,
+    /// Sends and receives that cannot be matched (no key).
+    pub unkeyed: u64,
+}
+
+/// The sequence diagram of one (trace, group), or of a client and a server
+/// (trace, group) merged (spec §6.4).
+#[derive(Debug, Default)]
+pub struct Diagram {
+    /// The endpoint on each lane, `[client, server]`. In one-sided mode only
+    /// one is set.
+    pub lanes: [Option<Arc<Endpoint>>; 2],
+    /// The arrows anchored on each lane, sorted by `t` (stable).
+    pub arrows: [Vec<Arrow>; 2],
+    /// Per lane, the smallest and largest `far.t − t` of its arrows with a
+    /// far end, in ms between the two raw clocks.
+    pub spread: [Option<(f64, f64)>; 2],
+    /// Merged mode only.
+    pub alignment: Option<Alignment>,
+    /// Merged mode: `[client → server, server → client]`.
+    pub stats: [MatchStats; 2],
+    /// Warnings of the merge (spec §9.2). They concern two files, so they
+    /// carry no byte offsets.
+    pub warnings: Warnings,
+}
+
+impl Diagram {
+    /// One (trace, group) on the lane of `side`: its sends leave the lane,
+    /// its receives enter it, and the far ends have no time (spec §6.4).
+    pub fn one_sided(ep: Arc<Endpoint>, side: Side) -> Diagram {
+        let lane = side.lane();
+        let mut arrows: Vec<Arrow> = ep
+            .sent
+            .iter()
+            .map(|p| (p, ArrowKind::Sent))
+            .chain(ep.received.iter().map(|p| (p, ArrowKind::Received)))
+            .map(|(p, kind)| Arrow {
+                t: p.t,
+                row: p.row,
+                far: None,
+                kind,
+            })
+            .collect();
+        arrows.sort_by(|a, b| a.t.total_cmp(&b.t));
+        let mut d = Diagram::default();
+        d.arrows[lane] = arrows;
+        d.lanes[lane] = Some(ep);
+        d
+    }
+
+    /// A client and a server (trace, group) merged (spec §6.4): each
+    /// `packet_sent` matches the `packet_received` of the other side with the
+    /// same (direction, packet number space, `path_id` or absent,
+    /// `packet_number`), and θ is chosen from the matches.
+    pub fn merged(client: Arc<Endpoint>, server: Arc<Endpoint>) -> Diagram {
+        let mut d = Diagram::default();
+        let mut pairs: [Vec<(f64, f64)>; 2] = Default::default();
+        for (dir, (from, to)) in [(&client, &server), (&server, &client)]
+            .into_iter()
+            .enumerate()
+        {
+            let (anchor, other) = (dir, 1 - dir);
+            let stats = &mut d.stats[dir];
+            let mut first: HashMap<PacketKey, usize> = HashMap::new();
+            for (i, p) in from.sent.iter().enumerate() {
+                if let Some(k) = p.key {
+                    first.entry(k).or_insert(i);
+                }
+            }
+            let mut received = vec![false; from.sent.len()];
+            for r in &to.received {
+                let send = r.key.and_then(|k| first.get(&k).copied());
+                let Some(i) = send else {
+                    let kind = if r.key.is_some() {
+                        stats.unsent += 1;
+                        ArrowKind::Unsent
+                    } else {
+                        stats.unkeyed += 1;
+                        ArrowKind::Received
+                    };
+                    d.arrows[other].push(Arrow {
+                        t: r.t,
+                        row: r.row,
+                        far: None,
+                        kind,
+                    });
+                    continue;
+                };
+                let s = from.sent[i];
+                let kind = if received[i] {
+                    stats.duplicates += 1;
+                    ArrowKind::Duplicate
+                } else {
+                    stats.matched += 1;
+                    pairs[dir].push((s.t, r.t));
+                    ArrowKind::Matched
+                };
+                received[i] = true;
+                d.arrows[anchor].push(Arrow {
+                    t: s.t,
+                    row: s.row,
+                    far: Some(Mark { t: r.t, row: r.row }),
+                    kind,
+                });
+            }
+            for (s, _) in from.sent.iter().zip(&received).filter(|(_, r)| !**r) {
+                let kind = match s.key {
+                    None => {
+                        stats.unkeyed += 1;
+                        ArrowKind::Sent
+                    }
+                    Some(k) => {
+                        let lost = from.lost.binary_search(&k).is_ok();
+                        stats.unreceived += 1;
+                        stats.lost += u64::from(lost);
+                        ArrowKind::Unreceived { lost }
+                    }
+                };
+                d.arrows[anchor].push(Arrow {
+                    t: s.t,
+                    row: s.row,
+                    far: None,
+                    kind,
+                });
+            }
+        }
+        for (arrows, spread) in d.arrows.iter_mut().zip(&mut d.spread) {
+            arrows.sort_by(|a, b| a.t.total_cmp(&b.t));
+            *spread = arrows
+                .iter()
+                .filter_map(|a| Some(a.far?.t - a.t))
+                .filter(|d| d.is_finite())
+                .fold(None, |acc: Option<(f64, f64)>, d| {
+                    Some(acc.map_or((d, d), |(lo, hi)| (lo.min(d), hi.max(d))))
+                });
+        }
+        let epoch = theta_epoch(
+            client.reference_time.as_ref(),
+            server.reference_time.as_ref(),
+        );
+        d.alignment = Some(align(&pairs[0], &pairs[1], epoch, &mut d.warnings));
+        d.lanes = [Some(client), Some(server)];
+        d
+    }
+
+    /// Whether this is a merged pair.
+    pub fn is_merged(&self) -> bool {
+        self.alignment.is_some()
+    }
+
+    /// The display time of every event: ms since the first event of the
+    /// client lane, or of the only lane (spec §5.6).
+    fn origin(&self) -> f64 {
+        self.lanes.iter().flatten().next().map_or(0.0, |e| e.start)
+    }
+
+    /// The display time of time `t` of lane `lane`, in ms since
+    /// [`Diagram::origin`]. A server time is first moved onto the client's
+    /// clock with `theta` (spec §6.4: `t_client = t_server − θ`).
+    pub fn display(&self, lane: usize, t: f64, theta: f64) -> f64 {
+        let shift = if lane == 1 && self.is_merged() {
+            theta
+        } else {
+            0.0
+        };
+        t - shift - self.origin()
+    }
+
+    /// The display range from the earliest lane start (0 or less) to the
+    /// latest lane end, with θ applied.
+    pub fn span(&self, theta: f64) -> (f64, f64) {
+        let mut start: f64 = 0.0;
+        let mut end: f64 = 0.0;
+        for (lane, e) in self.lanes.iter().enumerate() {
+            if let Some(e) = e {
+                start = start.min(self.display(lane, e.start, theta));
+                end = end.max(self.display(lane, e.end, theta));
+            }
+        }
+        (start, end)
+    }
+}
+
+/// An event's `data` (main-schema-15 §7, Figure 14), for a label.
+#[derive(Deserialize)]
+struct LabelEvent {
+    data: Option<LabelData>,
+}
+
+/// QUICPacketSent / QUICPacketReceived (quic-events-14 §5.5, §5.6): the
+/// header, and the frames kept as raw JSON: the array and then each frame are
+/// read on their own.
+#[derive(Deserialize)]
+struct LabelData {
+    header: Option<Header>,
+    frames: Option<Box<RawValue>>,
+}
+
+/// A frame (quic-events-14 §8.13): its `frame_type`, and a `stream_id` kept
+/// raw. It is read only for a StreamFrame (§8.13.9): any other frame may
+/// carry a field of that name with any value (Figure 53).
+#[derive(Deserialize)]
+struct LabelFrame {
+    frame_type: String,
+    stream_id: Option<Box<RawValue>>,
+}
+
+/// Frames named in a label before the rest are counted.
+const LABEL_FRAMES: usize = 4;
+
+/// The label of a packet event (spec §6.4), e.g. `1RTT 42 · STREAM(4) ACK`:
+/// `header.packet_type` and `header.packet_number`, then each frame's
+/// `frame_type` in capitals, a STREAM frame with its `stream_id` when it is a
+/// uint64. A frame that does not parse is `?`: any object is a frame
+/// (quic-events-14 §8.13, Figure 53), so one frame never costs the label, and
+/// a `frames` that is not an array leaves the header's label. Bad bytes show
+/// as U+FFFD. None when the event has no header or does not parse.
+pub fn label(event: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(event);
+    let data = serde_json::from_str::<LabelEvent>(&text).ok()?.data?;
+    let h = data.header?;
+    let mut s = h.packet_type;
+    if let Some(pn) = h.packet_number {
+        let _ = write!(s, " {}", pn.0);
+    }
+    let frames: Vec<Box<RawValue>> = data
+        .frames
+        .and_then(|raw| serde_json::from_str(raw.get()).ok())
+        .unwrap_or_default();
+    for (i, raw) in frames.iter().take(LABEL_FRAMES).enumerate() {
+        s.push_str(if i == 0 { " · " } else { " " });
+        let Ok(f) = serde_json::from_str::<LabelFrame>(raw.get()) else {
+            s.push('?');
+            continue;
+        };
+        s.push_str(&f.frame_type.to_uppercase());
+        if f.frame_type == "stream"
+            && let Some(Ok(id)) = f.stream_id.map(|r| serde_json::from_str::<Uint64>(r.get()))
+        {
+            let _ = write!(s, "({})", id.0);
+        }
+    }
+    if frames.len() > LABEL_FRAMES {
+        let _ = write!(s, " +{}", frames.len() - LABEL_FRAMES);
+    }
+    Some(s)
+}
+
+/// The `trigger` of a `packet_dropped` (quic-events-14 §5.7, Figure 16) or
+/// `packet_buffered` (§5.8, Figure 17) event, for the view's hover readout
+/// (spec §6.4), whether or not the draft lists it. None when it is absent or
+/// not a string, or when the event does not parse.
+pub fn trigger(event: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Event {
+        data: Option<WithTrigger>,
+    }
+    let text = String::from_utf8_lossy(event);
+    serde_json::from_str::<Event>(&text).ok()?.data?.trigger
 }
 
 /// How θ was chosen (spec §6.4, "Choosing θ", steps 1 to 5).
@@ -897,5 +1219,281 @@ mod tests {
         // An empty group: start and end at 0.
         let e = derive_endpoint(&f, trace(&f, 0), 7);
         assert_eq!((e.start, e.end, e.ticks.len()), (0.0, 0.0, 0));
+    }
+    /// A file with a client trace and a server trace; `common` is each
+    /// trace's `common_fields` JSON (or "").
+    fn pair_file(client: &[&str], server: &[&str], common: [&str; 2]) -> LoadedFile {
+        let trace = |vp: &str, events: &[&str], common: &str| {
+            let common = if common.is_empty() {
+                String::new()
+            } else {
+                format!(r#""common_fields": {common}, "#)
+            };
+            format!(
+                r#"{{"vantage_point": {{"type": "{vp}"}}, {common}"event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [{}]}}"#,
+                events.join(",")
+            )
+        };
+        let s = format!(
+            r#"{{{HEADER}, "traces": [{}, {}]}}"#,
+            trace("client", client, common[0]),
+            trace("server", server, common[1])
+        );
+        load_bytes(s.into_bytes()).unwrap()
+    }
+
+    fn endpoints(f: &LoadedFile) -> (Arc<Endpoint>, Arc<Endpoint>) {
+        let ep = |i| Arc::new(derive_endpoint(f, trace(f, i), 0));
+        (ep(0), ep(1))
+    }
+
+    /// (t, far t, kind) of each arrow of a lane.
+    fn arrows(d: &Diagram, lane: usize) -> Vec<(f64, Option<f64>, ArrowKind)> {
+        d.arrows[lane]
+            .iter()
+            .map(|a| (a.t, a.far.map(|m| m.t), a.kind))
+            .collect()
+    }
+
+    #[test]
+    fn one_sided_sends_leave_the_lane_and_receives_enter_it() {
+        let f = events(&[
+            &packet(1.0, "sent", "1RTT", 0, ""),
+            &packet(2.0, "received", "1RTT", 0, ""),
+            &packet(3.0, "sent", "1RTT", 1, ""),
+        ]);
+        let ep = Arc::new(derive_endpoint(&f, trace(&f, 0), 0));
+        let d = Diagram::one_sided(ep, Side::Server);
+        use ArrowKind::*;
+        assert_eq!(
+            arrows(&d, 1),
+            vec![(1.0, None, Sent), (2.0, None, Received), (3.0, None, Sent)]
+        );
+        assert!(d.arrows[0].is_empty() && d.lanes[0].is_none());
+        assert!(!d.is_merged() && d.warnings.is_empty());
+        assert!(d.arrows[1][0].leaves() && !d.arrows[1][1].leaves());
+        // One lane: θ does not apply, times count from that lane's start.
+        assert_eq!(d.display(1, 3.0, 99.0), 2.0);
+        assert_eq!(d.span(99.0), (0.0, 2.0));
+    }
+
+    #[test]
+    fn merged_packets_match_on_direction_space_path_and_number() {
+        use ArrowKind::*;
+        let f = pair_file(
+            &[
+                &packet(10.0, "sent", "initial", 0, ""),
+                &packet(11.0, "sent", "1RTT", 0, ""),
+                // path_id 0 is not "absent" (multipath-00 §6).
+                &packet(12.0, "sent", "1RTT", 1, r#""path_id": 0, "#),
+                &packet(13.0, "sent", "1RTT", 2, ""),
+                &packet(14.0, "sent", "1RTT", 3, ""),
+                // No packet_number: cannot be matched.
+                r#"{"time": 15, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT"}}}"#,
+                r#"{"time": 16, "name": "quic:packet_lost", "data": {"header": {"packet_type": "1RTT", "packet_number": 2}}}"#,
+                &packet(30.0, "received", "1RTT", 0, ""),
+                &packet(31.0, "received", "1RTT", 0, ""),
+                &packet(32.0, "received", "1RTT", 7, ""),
+            ],
+            &[
+                &packet(20.0, "received", "initial", 0, ""),
+                &packet(21.0, "received", "1RTT", 0, ""),
+                &packet(22.0, "received", "1RTT", 1, ""),
+                &packet(25.0, "sent", "1RTT", 0, ""),
+            ],
+            ["", ""],
+        );
+        let (c, s) = endpoints(&f);
+        let d = Diagram::merged(c, s);
+        assert_eq!(
+            arrows(&d, 0),
+            vec![
+                (10.0, Some(20.0), Matched),
+                (11.0, Some(21.0), Matched),
+                (12.0, None, Unreceived { lost: false }),
+                (13.0, None, Unreceived { lost: true }),
+                (14.0, None, Unreceived { lost: false }),
+                (15.0, None, Sent),
+                // Received by the client with no send from the server.
+                (32.0, None, Unsent),
+            ]
+        );
+        assert_eq!(
+            arrows(&d, 1),
+            vec![
+                (22.0, None, Unsent),
+                (25.0, Some(30.0), Matched),
+                // The second receive of server 1RTT #0 is flagged.
+                (25.0, Some(31.0), Duplicate),
+            ]
+        );
+        assert_eq!(
+            d.stats[0],
+            MatchStats {
+                matched: 2,
+                duplicates: 0,
+                unreceived: 3,
+                lost: 1,
+                unsent: 1,
+                unkeyed: 1,
+            }
+        );
+        assert_eq!(
+            d.stats[1],
+            MatchStats {
+                matched: 1,
+                duplicates: 1,
+                unreceived: 0,
+                lost: 0,
+                unsent: 1,
+                unkeyed: 0,
+            }
+        );
+        assert_eq!(d.spread, [Some((10.0, 10.0)), Some((5.0, 6.0))]);
+        // θ ≤ 20 − 10 and 21 − 11; θ ≥ 25 − 30. No epochs: the midpoint.
+        let a = d.alignment.unwrap();
+        assert_eq!((a.theta_min, a.theta_max), (Some(-5.0), Some(10.0)));
+        assert_eq!((a.method, a.theta), (Method::Midpoint, 2.5));
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        // Display times count from the client's first event; server times
+        // move by θ first.
+        assert_eq!(d.display(0, 14.0, a.theta), 4.0);
+        assert_eq!(d.display(1, 25.0, a.theta), 12.5);
+        assert_eq!(d.span(a.theta), (0.0, 22.0));
+        // A server that starts before the client: the span starts below 0.
+        assert_eq!(d.span(15.0), (-5.0, 22.0));
+    }
+
+    #[test]
+    fn merged_pairs_use_the_reference_time_epochs() {
+        let f = pair_file(
+            &[
+                &packet(10.0, "sent", "1RTT", 0, ""),
+                &packet(30.0, "received", "1RTT", 0, ""),
+            ],
+            &[
+                &packet(20.0, "received", "1RTT", 0, ""),
+                &packet(25.0, "sent", "1RTT", 0, ""),
+            ],
+            [
+                r#"{"reference_time": {"clock_type": "system", "epoch": "2026-01-01T00:00:00.000Z"}}"#,
+                r#"{"reference_time": {"clock_type": "system", "epoch": "2026-01-01T00:00:00.003Z"}}"#,
+            ],
+        );
+        let (c, s) = endpoints(&f);
+        let a = Diagram::merged(c, s).alignment.unwrap();
+        assert_eq!(a.theta_epoch, Some(-3.0));
+        assert_eq!((a.method, a.theta), (Method::Epoch, -3.0));
+    }
+
+    #[test]
+    fn a_merged_pair_without_matches_warns() {
+        let f = pair_file(
+            &[&packet(10.0, "sent", "1RTT", 0, "")],
+            &[&packet(20.0, "received", "1RTT", 5, "")],
+            ["", ""],
+        );
+        let (c, s) = endpoints(&f);
+        let d = Diagram::merged(c, s);
+        assert_eq!(d.alignment.map(|a| a.method), Some(Method::NoMatches));
+        assert_eq!(d.warnings.count(WarningKind::ClockNoMatches), 1);
+        assert_eq!(d.spread, [None, None]);
+    }
+
+    #[test]
+    fn labels_name_the_packet_and_its_frames() {
+        let l = |json: &str| label(json.as_bytes());
+        assert_eq!(
+            l(r#"{"data": {"header": {"packet_type": "1RTT", "packet_number": 42}, "frames": [{"frame_type": "stream", "stream_id": "4"}, {"frame_type": "ack", "acked_ranges": [[1, 2]]}]}}"#)
+                .as_deref(),
+            Some("1RTT 42 · STREAM(4) ACK")
+        );
+        assert_eq!(
+            l(r#"{"data": {"header": {"packet_type": "initial", "packet_number": 0}}}"#).as_deref(),
+            Some("initial 0")
+        );
+        assert_eq!(
+            l(r#"{"data": {"header": {"packet_type": "retry"}, "frames": []}}"#).as_deref(),
+            Some("retry")
+        );
+        let six = r#"{"frame_type": "padding"}"#;
+        let many = format!(
+            r#"{{"data": {{"header": {{"packet_type": "1RTT", "packet_number": 1}}, "frames": [{}]}}}}"#,
+            [six; 6].join(",")
+        );
+        assert_eq!(
+            l(&many).as_deref(),
+            Some("1RTT 1 · PADDING PADDING PADDING PADDING +2")
+        );
+        assert_eq!(l(r#"{"data": {"frames": []}}"#), None);
+        assert_eq!(l(r#"{"data": {"header": 5}}"#), None);
+        assert_eq!(l("not json"), None);
+    }
+
+    #[test]
+    fn extension_fields_and_a_bad_frames_field_keep_the_label() {
+        let l = |data: &str| label(format!(r#"{{"data": {data}}}"#).as_bytes());
+        // `stream_id` is a StreamFrame field (quic-events-14 §8.13.9); any
+        // other frame may carry any field under that name (Figure 53).
+        assert_eq!(
+            l(r#"{"header": {"packet_type": "1RTT", "packet_number": 3}, "frames": [{"frame_type": "x:custom", "stream_id": "abc"}, {"frame_type": "stream", "stream_id": [1]}]}"#)
+                .as_deref(),
+            Some("1RTT 3 · X:CUSTOM STREAM")
+        );
+        // A `frames` that is not an array still leaves the header's label.
+        assert_eq!(
+            l(r#"{"header": {"packet_type": "1RTT", "packet_number": 3}, "frames": "bad"}"#)
+                .as_deref(),
+            Some("1RTT 3")
+        );
+    }
+
+    #[test]
+    fn a_frame_that_does_not_parse_costs_only_its_own_name() {
+        // Any object is a frame (quic-events-14 §8.13, Figure 53), and bad
+        // bytes in one string are that string's problem (as in congestion).
+        let l = |frames: &[u8]| {
+            let mut event =
+                br#"{"data": {"header": {"packet_type": "1RTT", "packet_number": 3}, "frames": ["#
+                    .to_vec();
+            event.extend_from_slice(frames);
+            event.extend_from_slice(b"]}}");
+            label(&event)
+        };
+        assert_eq!(
+            l(br#"{"length": 3}, {"frame_type": "stream", "stream_id": 4}"#).as_deref(),
+            Some("1RTT 3 · ? STREAM(4)")
+        );
+        assert_eq!(
+            l(br#"7, {"frame_type": 1e400}, {"frame_type": "ack"}"#).as_deref(),
+            Some("1RTT 3 · ? ? ACK")
+        );
+        assert_eq!(
+            l(b"{\"frame_type\": \"x:\xFF\"}, {\"frame_type\": \"ping\"}").as_deref(),
+            Some("1RTT 3 · X:\u{FFFD} PING")
+        );
+        // The frames of `frames_are_skipped_unread_so_a_bad_frame_keeps_the_packet`:
+        // only the two that do not parse are `?`.
+        assert_eq!(
+            l(b"{\"frame_type\": \"x:\xFF\xFE\"}, {\"frame_type\": 1e400}, 7").as_deref(),
+            Some("1RTT 3 · X:\u{FFFD}\u{FFFD} ? ?")
+        );
+    }
+    #[test]
+    fn a_marker_trigger_is_read_for_the_hover_readout() {
+        let t = |data: &str| trigger(format!(r#"{{"data": {data}}}"#).as_bytes());
+        assert_eq!(
+            t(r#"{"trigger": "decryption_failure"}"#).as_deref(),
+            Some("decryption_failure")
+        );
+        // Not in the draft's list: read all the same (the warning is A3's).
+        assert_eq!(
+            t(r#"{"trigger": "padding_packet"}"#).as_deref(),
+            Some("padding_packet")
+        );
+        assert_eq!(t(r#"{"raw": {"length": 3}}"#), None);
+        assert_eq!(t(r#"{"trigger": 7}"#), None);
+        assert_eq!(t(r#"{"trigger": null}"#), None);
+        assert_eq!(trigger(b"not json"), None);
     }
 }
