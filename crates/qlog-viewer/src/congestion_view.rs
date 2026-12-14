@@ -69,7 +69,7 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
     let link = Id::unique(("qlog-viewer congestion x axis", key));
     let gap = ui.spacing().item_spacing.y;
     let height = ((ui.available_height() - 2.0 * gap) / 3.0).max(60.0);
-    let end = d.end_ms.max(1e-3) * (1.0 + X_MARGIN);
+    let end = x_end(d.end_ms);
     // The three plots, one above the other: a zoom over any of them moves the
     // x range of all three in the same frame.
     let stack = Rect::from_min_size(
@@ -220,15 +220,26 @@ const X_MARGIN: f64 = 0.02;
 /// How much the wheel zooms per point scrolled: egui's own ctrl+scroll speed.
 const WHEEL_ZOOM_SPEED: f64 = 1.0 / 200.0;
 
+/// The right edge of the opening x range: the end time and the margin. Times
+/// and values come from the file, so a product that overflows stops at the
+/// largest finite number, not infinity.
+fn x_end(end_ms: f64) -> f64 {
+    (end_ms.max(1e-3) * (1.0 + X_MARGIN)).min(f64::MAX)
+}
+
 /// The top of the y range a plot opens on: 5% above the highest value of
-/// `scale`.
+/// `scale` (at most [`f64::MAX`]); 1 if there is no positive finite value.
 fn y_top(scale: &[&Series]) -> f64 {
     let top = scale
         .iter()
         .filter_map(|s| s.y_range())
         .map(|r| r[1])
         .fold(0.0, f64::max);
-    if top > 0.0 { top * 1.05 } else { 1.0 }
+    if top > 0.0 && top.is_finite() {
+        (top * 1.05).min(f64::MAX)
+    } else {
+        1.0
+    }
 }
 
 /// Navigation of one plot (spec §6.3), before it is drawn: Shift+left-drag
@@ -826,6 +837,36 @@ mod view_tests {
             vec![egui::Event::PointerMoved(to)],
             vec![button(false)],
         ]
+    }
+
+    #[test]
+    fn huge_times_and_rtts_keep_every_bound_finite() {
+        let mut d = data();
+        d.end_ms = 1.79e308;
+        d.min_rtt = series(&[1.75e308]);
+        d.cwnd = series(&[1.75e308]);
+        // The bounds the plots open on and clamp to.
+        assert!(x_end(d.end_ms).is_finite() && x_end(d.end_ms) > 1.7e308);
+        assert!(y_top(&[&d.min_rtt]).is_finite() && y_top(&[&d.min_rtt]) > 1.7e308);
+        assert!(clamp_range(0.0, 1e308, 0.0, x_end(d.end_ms)).1.is_finite());
+        let (ctx, at) = opened(&d);
+        for step in 0..3 {
+            for plot in ["congestion data", "congestion window", "congestion rtt"] {
+                let b = bounds_of(&ctx, &d, plot);
+                assert!(b.iter().all(|v| v.is_finite()), "step {step} {plot}: {b:?}");
+            }
+            // Zoom in, then out, with the pointer over the plots.
+            let y = if step == 0 { 300.0 } else { -300.0 };
+            run_with(
+                &ctx,
+                &d,
+                3,
+                false,
+                vec![vec![egui::Event::PointerMoved(at), wheel(y)]],
+            );
+        }
+        let b = bounds_of(&ctx, &d, "congestion rtt");
+        assert!(b[1] > 1e308 && b[3] > 1e308, "{b:?}");
     }
 
     #[test]
