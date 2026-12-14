@@ -109,7 +109,16 @@ struct SequenceTab {
     /// The lanes `view` was set up for: another pair starts with no manual
     /// offset.
     view_for: Option<Lanes>,
+    /// The "Merge with" list for one (trace, group), built once: it is
+    /// proportional to the groups of all open files.
+    partner_cache: Option<(PartnerKey, Arc<PartnerList>)>,
 }
+
+/// What a cached partner list was built for: the trace, and how many files
+/// are open and loaded (a file finishing loading adds partners).
+type PartnerKey = (TraceRef, usize, usize);
+
+type PartnerList = Vec<(TraceRef, String, bool)>;
 
 enum Detail {
     None,
@@ -482,12 +491,31 @@ impl App {
         out
     }
 
+    /// `partners(me)`, rebuilt only when `me` or the loaded files change.
+    fn partner_list(&mut self, me: TraceRef) -> Arc<PartnerList> {
+        let loaded = self
+            .files
+            .iter()
+            .filter(|f| matches!(f.state, FileState::Loaded(_)))
+            .count();
+        let key = (me, self.files.len(), loaded);
+        if let Some((k, list)) = &self.seq.partner_cache
+            && *k == key
+        {
+            return Arc::clone(list);
+        }
+        let list = Arc::new(self.partners(me));
+        self.seq.partner_cache = Some((key, Arc::clone(&list)));
+        list
+    }
+
     /// The side and partner pickers (spec §6.4).
     fn sequence_bar(&mut self, ui: &mut egui::Ui, me: TraceRef) {
         let Some((_, t)) = self.trace_of(me) else {
             return;
         };
         let own = sequence::side_of(t.meta.vantage_point.as_ref());
+        let list = self.partner_list(me);
         let mut side = self.seq.side;
         let mut partner = self.seq.partner;
         ui.horizontal_wrapped(|ui| {
@@ -511,19 +539,37 @@ impl App {
                     Some(lane_label(slot, self.trace_of(r)?.1, r))
                 })
                 .unwrap_or_else(|| none.to_owned());
-            egui::ComboBox::from_id_salt("sequence partner")
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut partner, None, none);
-                    for (r, label, suggested) in self.partners(me) {
-                        let text = if suggested {
-                            format!("{label} (suggested)")
-                        } else {
-                            label
-                        };
-                        ui.selectable_value(&mut partner, Some(r), text);
-                    }
-                });
+            // Not a ComboBox: it wraps its list in a ScrollArea of its own,
+            // and the list can have thousands of rows, so only those in view
+            // are built.
+            egui::containers::menu::MenuButton::new(shown).ui(ui, |ui| {
+                if ui.selectable_label(partner.is_none(), none).clicked() {
+                    partner = None;
+                    ui.close();
+                }
+                let row_height = ui.spacing().interact_size.y.max(
+                    ui.text_style_height(&egui::TextStyle::Body)
+                        + 2.0 * ui.spacing().button_padding.y,
+                );
+                egui::ScrollArea::vertical()
+                    .id_salt("sequence partners")
+                    .max_height(TICKS_MENU_HEIGHT)
+                    .show_rows(ui, row_height, list.len(), |ui, range| {
+                        for (r, label, suggested) in &list[range] {
+                            let text = if *suggested {
+                                format!("{label} (suggested)")
+                            } else {
+                                label.clone()
+                            };
+                            let row =
+                                egui::Button::selectable(partner == Some(*r), text).truncate();
+                            if ui.add(row).clicked() {
+                                partner = Some(*r);
+                                ui.close();
+                            }
+                        }
+                    });
+            });
             let theirs = partner
                 .and_then(|r| self.trace_of(r))
                 .and_then(|(_, t)| sequence::side_of(t.meta.vantage_point.as_ref()));
@@ -613,13 +659,13 @@ impl App {
                 return None;
             };
             let row = row as usize;
+            if row >= t.events.len() {
+                return None;
+            }
             match what {
                 Read::Label => sequence::label(f.event_bytes(t, row)),
                 Read::Trigger => sequence::trigger(f.event_bytes(t, row)),
-                Read::PathId => (row < t.events.len())
-                    .then(|| t.events.path_id(row))
-                    .flatten()
-                    .map(|p| p.to_string()),
+                Read::PathId => t.events.path_id(row).map(|p| p.to_string()),
             }
         };
         let hover = !self.export_pending();
@@ -651,6 +697,9 @@ impl App {
             let Some((f, t)) = self.trace_of(r) else {
                 continue;
             };
+            if e.row as usize >= t.events.len() {
+                continue;
+            }
             let side = if e.lane == 0 { "client" } else { "server" };
             title.push(format!("{side} row {}", e.row));
             text.push_str(&format!("// {side}, row {}\n", e.row));
@@ -1754,6 +1803,52 @@ mod tests {
             group: Some(0),
         });
         assert_eq!(app.sequence_lanes(), Ok([None, Some(server)]));
+    }
+
+    #[test]
+    fn the_partner_list_is_built_once_per_selection_however_many_groups() {
+        let dir = std::env::temp_dir().join(format!(
+            "qlog-viewer-{}-many_groups_partners",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("many.qlog");
+        let events: Vec<String> = (0..3000)
+            .map(|g| {
+                format!(
+                    r#"{{"time":{g},"name":"quic:packet_sent","group_id":"g{g}","data":{{"header":{{"packet_type":"1RTT","packet_number":1}}}}}}"#
+                )
+            })
+            .collect();
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"file_schema":"urn:ietf:params:qlog:file:contained","serialization_format":"application/qlog+json","traces":[{{"events":[{}]}}]}}"#,
+                events.join(",")
+            ),
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![path]);
+        let groups = app.files[0].used_groups[0].clone();
+        assert_eq!(groups.len(), 3000);
+        let me = |group| TraceRef {
+            file: 0,
+            trace: 0,
+            group,
+        };
+        let first = app.partner_list(me(groups[0]));
+        assert_eq!(first.len(), 2999);
+        // Frames later: the same list, not a rebuilt one.
+        assert!(Arc::ptr_eq(&first, &app.partner_list(me(groups[0]))));
+        // Another trace, group: rebuilt.
+        let second = app.partner_list(me(groups[1]));
+        assert!(!Arc::ptr_eq(&first, &second));
+        // Closing the file clears it.
+        app.close_file(0);
+        assert!(app.seq.partner_cache.is_none());
+        drop(app);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
