@@ -787,7 +787,7 @@ pub fn hovered(d: &Diagram, f: &Frame, lay: &Layout, pos: Pos2) -> Option<Item> 
         .dense
         .then(|| dense_packet(d, f, pos))
         .flatten()
-        .filter(|&(.., t)| f.lo <= t && t <= f.hi)
+        .filter(|&(.., t)| f.lo <= t && t < f.hi)
         .map(|(dist, lane, _, t)| (dist, bar_at(d, f, lane, t)));
     [drawn, bar]
         .into_iter()
@@ -2495,6 +2495,22 @@ mod tests {
         // Lower down, the bar holds the sends in it.
         let item = hovered(&d, &f, &l, pos2(f.x(0), f.y(5.15))).unwrap();
         assert!(matches!(item, Item::Bar { sent: 3, .. }), "{item:?}");
+        // A packet exactly at the bottom is in no bucket, so it reads out
+        // nothing either.
+        let e = Endpoint {
+            start: 0.0,
+            end: 1000.0,
+            sent: (0..2000)
+                .map(|i| p(f64::from(i) * 0.5, i, u64::from(i)))
+                .collect(),
+            ..Default::default()
+        };
+        let d = Diagram::one_sided(Arc::new(e), qlog_core::sequence::Side::Client);
+        let f = frame(0.0, 500.0);
+        let l = layout(&d, &f, &[vec![], vec![]], &mut label);
+        assert!(l.dense);
+        let item = hovered(&d, &f, &l, pos2(f.x(0), f.y(500.0)));
+        assert_eq!(item.map(|i| readout(&d, &f, &i, &mut read)), None);
     }
 
     #[test]
