@@ -14,7 +14,9 @@
 //!   the item under it, and one read of its event for the readout.
 //!
 //! On the development Mac, in release, a lane of 10M packets and 10M ticks
-//! takes about 5 ms for two hovered frames (`a_frame_of_10m_packets_stays_within_budget`).
+//! takes about 5 ms for two hovered frames (`a_frame_of_10m_packets_stays_within_budget`);
+//! a merged pair, each lane with 5M sends, 5M receives and 10M ticks, about 10-14 ms for the zoomed-out frame and under 1 ms zoomed in
+//! (`a_frame_of_a_merged_10m_pair_stays_within_budget`).
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
@@ -2672,11 +2674,13 @@ mod tests {
         assert_eq!(click(pos2(x, f.y(5.1))), Some(510));
     }
 
-    /// Spec §4 and §6.4: one frame over a lane of 10M packets and 10M ticks
+    /// Spec §7: one frame over a lane of 10M packets and 10M ticks
     /// stays far below a 16 ms frame, zoomed out (density bars) and zoomed in
     /// (arrows), with the pointer over the view (decision 22). Run by hand, in release:
     ///
     /// cargo test --release -p qlog-viewer frame_of_10m -- --ignored --nocapture
+    ///
+    /// Label parsing is not included: at most 2·H / row height labels per frame.
     #[test]
     #[ignore = "large; run by hand before closing a milestone"]
     fn a_frame_of_10m_packets_stays_within_budget() {
@@ -2734,5 +2738,87 @@ mod tests {
         assert!(full_text.is_some_and(|t| t.contains(" sent, ")));
         assert!(zoomed_text.is_some());
         assert!(frames.as_secs_f64() < 0.010, "two frames took {frames:?}");
+    }
+
+    /// Spec §7: one frame over a merged pair, each lane with 5M sent, 5M
+    /// received (all matched) and 10M ticks, all on, stays under 16 ms, zoomed
+    /// out (density bars) and zoomed in (arrows), pointer over the view. Run by
+    /// hand, in release:
+    ///
+    /// cargo test --release -p qlog-viewer frame_of_a_merged -- --ignored --nocapture
+    ///
+    /// Label parsing is not included: at most 2·H / row height labels per frame.
+    #[test]
+    #[ignore = "large; run by hand before closing a milestone"]
+    fn a_frame_of_a_merged_10m_pair_stays_within_budget() {
+        const N: u32 = 5_000_000;
+        const T: u32 = 10_000_000;
+        let end = f64::from(N) * 0.002;
+        let lane = |sent_base: u64, recv_base: u64, shift: f64| Endpoint {
+            start: 0.0,
+            end,
+            sent: (0..N)
+                .map(|i| p(f64::from(i) * 0.002 + shift, i, sent_base + u64::from(i)))
+                .collect(),
+            received: (0..N)
+                .map(|i| {
+                    p(
+                        f64::from(i) * 0.002 + 0.001 + shift,
+                        N + i,
+                        recv_base + u64::from(i),
+                    )
+                })
+                .collect(),
+            ticks: (0..T)
+                .map(|i| Mark {
+                    t: f64::from(i) * 0.001,
+                    row: 2 * N + i,
+                })
+                .collect(),
+            tick_names: vec![0; T as usize],
+            names: vec!["quic:packet_lost".into()],
+            ..Default::default()
+        };
+        // Client sends 0..N (server receives them 0.5 us later), server sends
+        // N..2N (client receives them 0.5 us later).
+        let start = std::time::Instant::now();
+        let d = Diagram::merged(
+            Arc::new(lane(0, u64::from(N), 0.0)),
+            Arc::new(lane(u64::from(N), 0, 0.0005)),
+        );
+        let mut s = ViewState::default();
+        let ticks = s.ticks(&d, &on(&["quic:packet_lost"])).clone();
+        let build = start.elapsed();
+        let big = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1400.0));
+        let frames = [
+            Frame {
+                rect: big,
+                ..frame(0.0, end)
+            },
+            Frame {
+                rect: big,
+                ..frame(end * 0.4, end * 0.4 + 0.5)
+            },
+        ];
+        let mut out = Vec::new();
+        for f in &frames {
+            let start = std::time::Instant::now();
+            let l = layout(&d, f, &ticks, &mut label);
+            let item = hovered(&d, f, &l, f.rect.center());
+            let text = item.map(|i| readout(&d, f, &i, &mut read));
+            out.push((l, text, start.elapsed()));
+        }
+        println!(
+            "merged pair of 2x{N} sent: diagram and tick cache in {build:?}; frames in {:?} and {:?} -> {} and {} shapes",
+            out[0].2,
+            out[1].2,
+            out[0].0.shapes.len(),
+            out[1].0.shapes.len()
+        );
+        assert!(out[0].0.dense && !out[1].0.dense);
+        assert!(out[0].1.is_some() && out[1].1.is_some());
+        for (_, _, t) in &out {
+            assert!(t.as_secs_f64() < 0.016, "a frame took {t:?}");
+        }
     }
 }

@@ -78,7 +78,8 @@ You can also open files with the Open… button or by dropping them on the windo
   the sender declared it lost), a receive without a send is dashed from the
   sender, and duplicate receives are orange. The server clock is moved onto
   the client's by an offset θ: the `reference_time` epochs when the matched
-  packets allow them, otherwise the middle of the range they allow; the line
+  packets allow them, otherwise the middle of the range they allow (or its
+  one bound, when packets matched in one direction only); the line
   above the diagram says which, and **Manual offset** nudges it. Other events
   can be ticks on their lane: **Ticks** (with **All** and **None**) turns
   them on by name (none at first; the names stay on for the session).
