@@ -2,11 +2,11 @@
 "file_schema": "urn:ietf:params:qlog:file:contained",
 "serialization_format": "application/qlog+json",
 "traces": [{
-"event_schemas": ["urn:example:truncated-hexstring"],
+"event_schemas": ["https://example.org/122026/hexstring"],
 "events": [
    {
      "time": 1,
-     "name": "example:truncated_hexstring",
+     "name": "hexstring:truncated",
      "data":
    {
        "content_length": 5,
@@ -15,7 +15,7 @@
    },
    {
      "time": 2,
-     "name": "example:truncated_hexstring",
+     "name": "hexstring:truncated",
      "data":
    {
        "content": "051428abff"
@@ -23,7 +23,7 @@
    },
    {
      "time": 3,
-     "name": "example:truncated_hexstring",
+     "name": "hexstring:truncated",
      "data":
    {
        "content_length": 5
@@ -31,7 +31,7 @@
    },
    {
      "time": 4,
-     "name": "example:truncated_hexstring",
+     "name": "hexstring:truncated",
      "data":
    {
        "content_length": 5,
