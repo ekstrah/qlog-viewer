@@ -170,7 +170,7 @@ impl WarningKind {
                 "frames and packet_numbers differ in length; the frames are not attached to packets"
             }
             Self::FramesUnattached => {
-                "a frame's packet number matches no packet event without frames; not attached"
+                "a frame's packet number matches no packet event without frames (on its path, when the frames event has a path_id); not attached"
             }
         }
     }
@@ -216,7 +216,9 @@ impl WarningKind {
             Self::PacketLengths => "quic-events-14 §1.2",
             Self::CryptoNoLength => "quic-events-14 §8.13.7",
             Self::FramesPacketNumbers => "quic-events-14 §5.14",
-            Self::FramesUnattached => "spec §5.8; quic-events-14 §5.14",
+            Self::FramesUnattached => {
+                "spec §5.8 (attachment is viewer behavior; quic-events-14 §5.14 defines only the index mapping)"
+            }
         }
     }
 }

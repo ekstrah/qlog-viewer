@@ -556,6 +556,8 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
     // (packet, event row, frame), in packet order.
     let mut pending: Vec<(u32, u32, Frame)> = Vec::new();
     let mut candidates = Candidates::default();
+    // Without a frames event of this direction nothing could match.
+    let has_frames_events = !rows[Kind::Frames as usize].is_empty();
     let packets = &mut wire.packets;
     let packet_rows = &rows[Kind::Packet as usize];
     each::<PacketData>(file, trace, packet_rows, true, |row, p| match p {
@@ -585,7 +587,9 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
             let path_id = ix.path_id(row as usize);
             // A packet event without `frames` takes the frames of frames
             // events (spec §5.8).
-            if let (None, Some(_), Some(pn)) = (&d.frames, space, h.packet_number) {
+            if let (true, None, Some(_), Some(pn)) =
+                (has_frames_events, &d.frames, space, h.packet_number)
+            {
                 candidates.add(pn.0, path_id, t_of(row), i);
             }
             for FrameElem(f) in d.frames.into_iter().flatten() {
