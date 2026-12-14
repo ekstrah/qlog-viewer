@@ -1,8 +1,16 @@
 name: CI
 
+# Branch pushes and pull requests only. A tag push is tested by release.yml,
+# which runs the same checks before it builds.
 on:
   push:
+    branches: ["**"]
   pull_request:
+
+# A newer push to the same branch cancels the run still going for the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
