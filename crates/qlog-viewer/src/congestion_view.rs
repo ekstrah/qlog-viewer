@@ -34,8 +34,20 @@ pub fn layer() -> LayerId {
 pub fn show(ui: &mut egui::Ui, data: &CongestionData) -> (egui::Rect, Option<u32>) {
     let rect = ui.available_rect_before_wrap();
     let layer = layer();
-    // A layer of our own takes input only once egui knows where it is.
-    ui.ctx().memory_mut(|m| {
+    claim(ui.ctx(), layer, rect);
+    let clicked = ui
+        .scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
+            ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
+            plots(ui, data)
+        })
+        .inner;
+    (rect, clicked)
+}
+
+/// Tells egui that `layer` covers `rect`: a layer of our own takes input only
+/// once egui knows where it is.
+pub(crate) fn claim(ctx: &egui::Context, layer: LayerId, rect: Rect) {
+    ctx.memory_mut(|m| {
         m.areas_mut().set_state(
             layer,
             egui::AreaState {
@@ -47,13 +59,6 @@ pub fn show(ui: &mut egui::Ui, data: &CongestionData) -> (egui::Rect, Option<u32
             },
         )
     });
-    let clicked = ui
-        .scope_builder(UiBuilder::new().layer_id(layer).max_rect(rect), |ui| {
-            ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
-            plots(ui, data)
-        })
-        .inner;
-    (rect, clicked)
 }
 
 type HoverFn = fn(&HoverPosition<'_>) -> Option<String>;
@@ -215,10 +220,10 @@ fn plots(ui: &mut egui::Ui, d: &CongestionData) -> Option<u32> {
 }
 
 /// The opening x range ends this fraction of the span after the end time.
-const X_MARGIN: f64 = 0.02;
+pub(crate) const X_MARGIN: f64 = 0.02;
 
 /// How much the wheel zooms per point scrolled: egui's own ctrl+scroll speed.
-const WHEEL_ZOOM_SPEED: f64 = 1.0 / 200.0;
+pub(crate) const WHEEL_ZOOM_SPEED: f64 = 1.0 / 200.0;
 
 /// The right edge of the opening x range: the end time and the margin. Times
 /// and values come from the file, so a product that overflows stops at the
@@ -304,7 +309,7 @@ const UNITS: [(&str, f64); 5] = [
 
 /// `x` with `decimals` decimals, trailing zeros and a trailing "." trimmed;
 /// a result that trims to "-0" is "0".
-fn trimmed(x: f64, decimals: usize) -> String {
+pub(crate) fn trimmed(x: f64, decimals: usize) -> String {
     let s = format!("{x:.decimals$}");
     let s = if s.contains('.') {
         s.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -445,7 +450,7 @@ fn zoom_range(lo: f64, hi: f64, min: f64, max: f64, floor: f64) -> (f64, f64) {
 
 /// `lo..hi` moved into `min..max`: shifted back inside with its width kept, or
 /// `min..max` itself when it is wider, not finite or not ascending.
-fn clamp_range(lo: f64, hi: f64, min: f64, max: f64) -> (f64, f64) {
+pub(crate) fn clamp_range(lo: f64, hi: f64, min: f64, max: f64) -> (f64, f64) {
     let width = hi - lo;
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) || width >= max - min {
         (min, max)
