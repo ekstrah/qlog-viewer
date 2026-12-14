@@ -1,0 +1,9 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"title": "no raw lengths", "vantage_point": {"type": "server"}, "event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [
+  {"time": 0, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}}},
+  {"time": 1, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 1}, "raw": {"payload_length": 40}}},
+  {"time": 2, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 2}, "raw": {"length": 1000}}},
+  {"time": 3, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 3}, "raw": {"data": "0a0"}}},
+  {"time": 8, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "frames": [{"frame_type": "ack", "acked_ranges": [[0, 1], [3]]}]}}
+ ]}
+]}

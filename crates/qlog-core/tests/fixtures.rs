@@ -509,3 +509,23 @@ fn edge_congestion_view() {
         .collect();
     assert_eq!(states, vec![(6.0, 12.0, "slow_start")]);
 }
+
+/// spec §10.1 "missing raw lengths": one packet has no `raw`, one only a
+/// `payload_length`, one an odd-length hexstring; so the data plot counts
+/// packets, not bytes, and a warning says so for each of the three.
+#[test]
+fn edge_missing_raw_lengths_fall_back_to_packet_counts() {
+    let f = open("edge/no-raw-length.qlog");
+    let t = trace(&f, 0);
+    assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+    let d = qlog_core::congestion::derive(&f, t, 0);
+    // One packet has a length (1000), but not all do: no bytes.
+    assert!(!d.y_is_bytes);
+    assert_eq!(
+        d.sent.pts,
+        vec![[0.0, 1.0], [1.0, 2.0], [2.0, 3.0], [3.0, 4.0]]
+    );
+    assert_eq!(d.acked.pts, vec![[8.0, 1.0], [8.0, 2.0], [8.0, 4.0]]);
+    assert_eq!(d.warnings.count(WarningKind::NoRawLength), 3);
+    assert_eq!(d.warnings.total(), 3);
+}

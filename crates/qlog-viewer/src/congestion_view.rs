@@ -1192,7 +1192,7 @@ mod view_tests {
         let (ctx, _) = opened(&d);
         let at = rtt_centre(&ctx, &d);
         let open = bounds_of(&ctx, &d, "congestion rtt");
-        for z in [1.15_f32; 6].into_iter().chain([0.8_f32; 30]) {
+        for (i, z) in [1.15_f32; 6].into_iter().chain([0.8_f32; 30]).enumerate() {
             run_with(
                 &ctx,
                 &d,
@@ -1201,6 +1201,11 @@ mod view_tests {
                 vec![vec![egui::Event::PointerMoved(at), egui::Event::Zoom(z)]],
             );
             assert_aligned(&ctx, &d, "pinch");
+            if i == 5 {
+                // The pinch in did zoom in: 1.15^6 is about 2.3.
+                let b = bounds_of(&ctx, &d, "congestion rtt");
+                assert!(b[1] - b[0] < (open[1] - open[0]) * 0.8, "{b:?} vs {open:?}");
+            }
         }
         let b = bounds_of(&ctx, &d, "congestion rtt");
         assert!(
@@ -1244,8 +1249,14 @@ mod view_tests {
             vec![vec![egui::Event::PointerMoved(at), ev]],
         );
         assert_aligned(&ctx, &d, "ctrl+wheel in");
+        // egui smooths a wheel over frames: let all of it arrive.
+        run_with(&ctx, &d, 60, false, vec![]);
         let b = bounds_of(&ctx, &d, "congestion rtt");
-        assert!(b[1] - b[0] < (open[1] - open[0]) * 0.99, "{b:?}");
+        // The factor is 1 / exp(40 / 200), once: not squared by a second
+        // source of the same zoom.
+        let want = (-40.0_f64 / 200.0).exp();
+        let got = (b[1] - b[0]) / (open[1] - open[0]);
+        assert!((got - want).abs() < 0.005, "{got} vs {want}: {b:?}");
     }
 }
 
