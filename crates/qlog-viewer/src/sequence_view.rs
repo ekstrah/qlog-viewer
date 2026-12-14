@@ -306,31 +306,44 @@ pub fn thinned<T>(items: &[T], t: impl Fn(&T) -> f64, from: f64, to: f64, rows: 
     out
 }
 
-/// The arrows of `lane` that may cross the frame: those whose anchor lies
-/// in the time range widened by the lane's spread and a one-sided drop.
+/// The arrows of `lane` that may cross the frame: those not entirely left
+/// or right of it, going by their anchor, their far end (through the
+/// running extremes of [`Diagram::far_max`] and [`Diagram::far_min`], which
+/// are bounded locally, not by the lane's widest delay) and a one-sided
+/// drop. Two binary searches, no allocation.
 fn candidates<'a>(d: &'a Diagram, f: &Frame, lane: usize) -> &'a [Arrow] {
     let arrows = &d.arrows[lane];
     // Everything is compared in display time, which is monotonic in a lane's
     // own time. Going back to lane time would subtract the lane's origin and
     // θ, which can overflow when every display time is finite.
-    let shift = |l: usize| {
-        if l == 1 && d.is_merged() {
-            f.theta
-        } else {
-            0.0
-        }
-    };
-    // A far end's display time minus its anchor's is `spread` plus this.
-    let c = shift(lane) - shift(1 - lane);
-    let (dmin, dmax) = d.spread[lane].map_or((0.0, 0.0), |(a, b)| (a + c, b + c));
+    let at = |t: f64| d.display(lane, t, f.theta);
+    let far_at = |t: f64| d.display(1 - lane, t, f.theta);
     // An unsent arrow drops twice as far as a one-sided one.
     let pad = 2.0 * f64::from(f.drop()) * f.ms_per_point();
-    let from = f.lo - dmax.max(0.0) - pad;
-    let to = f.hi - dmin.min(0.0) + pad;
-    let at = |x: &Arrow| d.display(lane, x.t, f.theta);
-    let a = arrows.partition_point(|x| at(x) < from);
-    let b = arrows.partition_point(|x| at(x) <= to);
+    // The first arrow that is not left of the view with all those before it.
+    let a = first_false(arrows.len(), |i| {
+        at(arrows[i].t) < f.lo - pad && d.far_max[lane].get(i).is_none_or(|&m| far_at(m) < f.lo)
+    });
+    // The first arrow that is right of the view with all those after it.
+    let b = first_false(arrows.len(), |i| {
+        at(arrows[i].t) <= f.hi + pad || d.far_min[lane].get(i).is_some_and(|&m| far_at(m) <= f.hi)
+    });
     &arrows[a..b.max(a)]
+}
+
+/// The first `i` in `0..n` for which `pred` is false, or `n`: `pred` must
+/// be true up to there and false from there.
+fn first_false(n: usize, pred: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0, n);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pred(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 /// How many packets of `e` lie in the frame on lane `lane`.
@@ -1423,6 +1436,53 @@ mod tests {
         let l = layout(&d, &frame(5.0, 5.5), &ticks, &mut label);
         assert!(!l.dense);
         assert_eq!(segments(&l).len(), 54);
+    }
+
+    /// 25,000 matched client sends 0.1 ms apart with 1 ms delay, and a last
+    /// send at 2,600 ms that the server receives at 12,600 ms. (An outlier
+    /// first in the trace would cross every later view: it is a candidate
+    /// there, and a lane's candidates are one contiguous run.)
+    fn outlier_diagram() -> Diagram {
+        let mut sent = Vec::new();
+        let mut got = Vec::new();
+        for i in 1..=25_000u32 {
+            let t = f64::from(i) * 0.1;
+            sent.push(p(t, i, u64::from(i)));
+            got.push(p(t + 1.0, i, u64::from(i)));
+        }
+        sent.push(p(2_600.0, 0, 0));
+        got.push(p(12_600.0, 0, 0));
+        let client = Endpoint {
+            start: 0.0,
+            end: 2_600.0,
+            sent,
+            ..Default::default()
+        };
+        let server = Endpoint {
+            start: 0.0,
+            end: 12_600.0,
+            received: got,
+            ..Default::default()
+        };
+        Diagram::merged(Arc::new(client), Arc::new(server))
+    }
+
+    #[test]
+    fn one_late_packet_does_not_make_every_view_dense() {
+        let d = outlier_diagram();
+        let mut s = ViewState::default();
+        let ticks = s.ticks(&d, &on(&[])).clone();
+        let l = layout(&d, &frame(2000.0, 2001.0), &ticks, &mut label);
+        assert!(!l.dense);
+        assert!(segments(&l).len() >= 10);
+        // The late arrow crosses a view far from its send and is drawn.
+        let l = layout(&d, &frame(5000.0, 5001.0), &ticks, &mut label);
+        assert!(!l.dense);
+        let late = Pick {
+            event: ev(0, 0),
+            far: Some(ev(1, 0)),
+        };
+        assert!(segments(&l).iter().any(|s| s.2 == late));
     }
 
     #[test]

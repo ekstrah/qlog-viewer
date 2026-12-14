@@ -399,9 +399,14 @@ pub struct Diagram {
     pub lanes: [Option<Arc<Endpoint>>; 2],
     /// The arrows anchored on each lane, sorted by `t` (stable).
     pub arrows: [Vec<Arrow>; 2],
-    /// Per lane, the smallest and largest `far.t − t` of its arrows with a
-    /// far end, in ms between the two raw clocks.
-    pub spread: [Option<(f64, f64)>; 2],
+    /// Per lane and per arrow `i`, the largest `far.t` over `arrows[..=i]`
+    /// (arrows without a far end count as −∞): non-decreasing. Empty in
+    /// one-sided mode.
+    pub far_max: [Vec<f64>; 2],
+    /// Per lane and per arrow `i`, the smallest `far.t` over `arrows[i..]`
+    /// (arrows without a far end count as +∞): non-decreasing. Empty in
+    /// one-sided mode.
+    pub far_min: [Vec<f64>; 2],
     /// Merged mode only.
     pub alignment: Option<Alignment>,
     /// Merged mode: `[client → server, server → client]`.
@@ -511,15 +516,28 @@ impl Diagram {
                 });
             }
         }
-        for (arrows, spread) in d.arrows.iter_mut().zip(&mut d.spread) {
+        for (lane, arrows) in d.arrows.iter_mut().enumerate() {
             arrows.sort_by(|a, b| a.t.total_cmp(&b.t));
-            *spread = arrows
+            let far = |a: &Arrow, none: f64| a.far.map_or(none, |e| e.t);
+            let mut max = f64::NEG_INFINITY;
+            d.far_max[lane] = arrows
                 .iter()
-                .filter_map(|a| Some(a.far?.t - a.t))
-                .filter(|d| d.is_finite())
-                .fold(None, |acc: Option<(f64, f64)>, d| {
-                    Some(acc.map_or((d, d), |(lo, hi)| (lo.min(d), hi.max(d))))
-                });
+                .map(|a| {
+                    max = max.max(far(a, f64::NEG_INFINITY));
+                    max
+                })
+                .collect();
+            let mut min = f64::INFINITY;
+            let mut v: Vec<f64> = arrows
+                .iter()
+                .rev()
+                .map(|a| {
+                    min = min.min(far(a, f64::INFINITY));
+                    min
+                })
+                .collect();
+            v.reverse();
+            d.far_min[lane] = v;
         }
         let epoch = theta_epoch(
             client.reference_time.as_ref(),
@@ -1330,6 +1348,7 @@ mod tests {
         );
         assert!(d.arrows[0].is_empty() && d.lanes[0].is_none());
         assert!(!d.is_merged() && d.warnings.is_empty());
+        assert!(d.far_max[1].is_empty() && d.far_min[1].is_empty());
         assert!(d.arrows[1][0].leaves() && !d.arrows[1][1].leaves());
         // One lane: θ does not apply, times count from that lane's start.
         assert_eq!(d.display(1, 3.0, 99.0), 2.0);
@@ -1408,7 +1427,23 @@ mod tests {
                 unkeyed: 0,
             }
         );
-        assert_eq!(d.spread, [Some((10.0, 10.0)), Some((5.0, 6.0))]);
+        // Client: far ends 20, 21 and five arrows without one; server: an
+        // unsent receive, then the match (30) and its duplicate (31).
+        let inf = f64::INFINITY;
+        assert_eq!(
+            d.far_max,
+            [
+                vec![20.0, 21.0, 21.0, 21.0, 21.0, 21.0, 21.0],
+                vec![-inf, 30.0, 31.0]
+            ]
+        );
+        assert_eq!(
+            d.far_min,
+            [
+                vec![20.0, 21.0, inf, inf, inf, inf, inf],
+                vec![30.0, 30.0, 31.0]
+            ]
+        );
         // θ ≤ 20 − 10 and 21 − 11; θ ≥ 25 − 30. No epochs: the midpoint.
         let a = d.alignment.unwrap();
         assert_eq!((a.theta_min, a.theta_max), (Some(-5.0), Some(10.0)));
@@ -1499,7 +1534,12 @@ mod tests {
         let d = Diagram::merged(c, s);
         assert_eq!(d.alignment.map(|a| a.method), Some(Method::NoMatches));
         assert_eq!(d.warnings.count(WarningKind::ClockNoMatches), 1);
-        assert_eq!(d.spread, [None, None]);
+        assert!(
+            d.far_max
+                .iter()
+                .chain(&d.far_min)
+                .all(|v| v.iter().all(|t| t.is_infinite()))
+        );
     }
 
     #[test]
