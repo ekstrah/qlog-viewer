@@ -126,13 +126,114 @@ struct Header {
     packet_number: Option<Uint64>,
 }
 
-/// A frame (quic-events-14 §8.13): only what ACK matching needs. AckFrame
-/// (§8.13.3) and PathAckFrame (multipath-00 §8.1) carry `acked_ranges`.
+/// What ACK matching needs of one `$QuicFrame` (quic-events-14 §8.13,
+/// Figure 53: `{ * text => any }`, so any object is a valid frame).
+#[derive(Debug, PartialEq)]
+enum Frame {
+    /// Any frame but `ack` and `path_ack`, including extension frames.
+    Other,
+    /// AckFrame (quic-events-14 §8.13.3): `acked_ranges` is optional.
+    Ack(Option<Vec<AckRange>>),
+    /// PathAckFrame (multipath-00 §8.1): `path_id` is required.
+    PathAck(u32, Option<Vec<AckRange>>),
+}
+
+/// `frame_type`, read alone (spec §5.8: frames are decoded in two stages).
+/// Any value that is not the string `ack` or `path_ack` is `Other`: an
+/// extension frame may use any value (Figure 53).
+enum FrameType {
+    Ack,
+    PathAck,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for FrameType {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FrameType;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<FrameType, E> {
+                Ok(match v {
+                    "ack" => FrameType::Ack,
+                    "path_ack" => FrameType::PathAck,
+                    _ => FrameType::Other,
+                })
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<FrameType, E> {
+                Ok(FrameType::Other)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<FrameType, E> {
+                Ok(FrameType::Other)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<FrameType, E> {
+                Ok(FrameType::Other)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<FrameType, E> {
+                Ok(FrameType::Other)
+            }
+            fn visit_unit<E>(self) -> Result<FrameType, E> {
+                Ok(FrameType::Other)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<FrameType, A::Error> {
+                while a.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(FrameType::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<FrameType, A::Error> {
+                while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(FrameType::Other)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 #[derive(Deserialize)]
-struct Frame {
-    frame_type: String,
-    path_id: Option<crate::num::Uint32>,
+struct FrameHead {
+    frame_type: Option<FrameType>,
+}
+
+#[derive(Deserialize)]
+struct AckFields {
     acked_ranges: Option<Vec<AckRange>>,
+}
+
+#[derive(Deserialize)]
+struct PathAckFields {
+    path_id: crate::num::Uint32,
+    acked_ranges: Option<Vec<AckRange>>,
+}
+
+impl Frame {
+    /// Decodes one element of `frames`. `Err` when it is not a `$QuicFrame`
+    /// (not an object) or is an `ack` / `path_ack` frame that does not match
+    /// its definition; the rest of the event is still used.
+    ///
+    /// `raw` is a borrowed slice of the file (no allocation): only `ack` and
+    /// `path_ack` frames are parsed a second time.
+    fn decode(raw: &serde_json::value::RawValue) -> Result<Frame, ()> {
+        let text = raw.get();
+        if !text.starts_with('{') {
+            return Err(());
+        }
+        // Valid JSON was already checked, so the head can only fail on a
+        // duplicate `frame_type`: not an ack, so not ours to read.
+        let kind = serde_json::from_str::<FrameHead>(text)
+            .ok()
+            .and_then(|h| h.frame_type);
+        match kind {
+            Some(FrameType::Ack) => serde_json::from_str::<AckFields>(text)
+                .map(|f| Frame::Ack(f.acked_ranges))
+                .map_err(|_| ()),
+            Some(FrameType::PathAck) => serde_json::from_str::<PathAckFields>(text)
+                .map(|f| Frame::PathAck(f.path_id.0, f.acked_ranges))
+                .map_err(|_| ()),
+            _ => Ok(Frame::Other),
+        }
+    }
 }
 
 /// QUICPacketSent (quic-events-14 §5.5, Figure 14). `header` is required; a
@@ -146,9 +247,10 @@ struct Sent {
 
 /// QUICPacketReceived (quic-events-14 §5.6, Figure 15).
 #[derive(Deserialize)]
-struct Received {
+struct Received<'a> {
     header: Option<Header>,
-    frames: Option<Vec<Frame>>,
+    #[serde(borrow)]
+    frames: Option<Vec<&'a serde_json::value::RawValue>>,
 }
 
 /// QUICPacketsAcked (quic-events-14 §5.9).
@@ -425,26 +527,27 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
                     w.add(WarningKind::PacketHeaderMissing, offset_of(row));
                     return;
                 };
-                for f in r.frames.into_iter().flatten() {
+                for raw in r.frames.into_iter().flatten() {
                     // An ack frame acks the space of the packet carrying it, on
                     // that packet's path; a path_ack frame names its path, in
                     // the application data space (multipath-00 §8.1).
-                    let key = match f.frame_type.as_str() {
-                        "ack" => match PacketNumberSpace::of_packet_type(&h.packet_type) {
-                            Some(space) => (space, path_of(row)),
-                            None => continue,
-                        },
-                        "path_ack" => match f.path_id {
-                            Some(p) => (PacketNumberSpace::ApplicationData, Some(p.0)),
-                            None => {
-                                // path_id is required (multipath-00 §8.1).
-                                w.add(WarningKind::MalformedEventData, offset_of(row));
-                                continue;
+                    let (key, ranges) = match Frame::decode(raw) {
+                        Ok(Frame::Other) => continue,
+                        Ok(Frame::Ack(ranges)) => {
+                            match PacketNumberSpace::of_packet_type(&h.packet_type) {
+                                Some(space) => ((space, path_of(row)), ranges),
+                                None => continue,
                             }
-                        },
-                        _ => continue,
+                        }
+                        Ok(Frame::PathAck(p, ranges)) => {
+                            ((PacketNumberSpace::ApplicationData, Some(p)), ranges)
+                        }
+                        Err(()) => {
+                            w.add(WarningKind::MalformedEventData, offset_of(row));
+                            continue;
+                        }
                     };
-                    let ranges = f.acked_ranges.unwrap_or_default();
+                    let ranges = ranges.unwrap_or_default();
                     for r in &ranges {
                         if r.is_inverted() {
                             w.add(WarningKind::InvertedAckRange, offset_of(row));
@@ -900,5 +1003,38 @@ mod tests {
             r#"{"time": 9, "name": "quic:recovery_metrics_updated", "data": {"congestion_window": 2}}"#,
         ]);
         assert_eq!(derive0(&f).end_ms, 9.0);
+    }
+
+    #[test]
+    fn extension_frames_do_not_fail_the_packet() {
+        // quic-events-14 §8.13, Figure 53: `$QuicFrame /= { * text => any }`.
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT"}, "frames": [
+                {"custom": 1},
+                {"frame_type": "x:ext", "path_id": "wifi", "acked_ranges": "x"},
+                {"frame_type": 7, "acked_ranges": 3},
+                {"acked_ranges": [[0, 0]], "frame_type": "ack"}
+            ]}}"#,
+        ]);
+        let d = derive0(&f);
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(ys(&d.acked), vec![10.0]);
+    }
+
+    #[test]
+    fn bad_frames_warn_once_each_and_the_good_ack_still_counts() {
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT"}, "frames": [
+                5,
+                {"frame_type": "ack", "acked_ranges": [[1, 2, 3]]},
+                {"frame_type": "ack", "acked_ranges": [[0]]}
+            ]}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 2);
+        assert_eq!(d.warnings.total(), 2);
+        assert_eq!(ys(&d.acked), vec![10.0]);
     }
 }
