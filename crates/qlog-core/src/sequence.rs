@@ -137,9 +137,9 @@ pub struct Mark {
 pub struct Endpoint {
     /// The resolved time of the group's first event.
     pub start: f64,
-    /// The resolved time of the group's last `packet_sent`,
-    /// `packet_received`, `packet_dropped` or `packet_buffered`, or of its
-    /// last event if it has none of these.
+    /// The resolved time of the group's last drawn `packet_sent`,
+    /// `packet_received`, `packet_dropped` or `packet_buffered` (one whose
+    /// data parsed), or else of its last tick, or else `start`.
     pub end: f64,
     pub sent: Vec<Packet>,
     pub received: Vec<Packet>,
@@ -235,7 +235,6 @@ pub fn derive_endpoint(file: &LoadedFile, trace: &Trace, group: u32) -> Endpoint
         reference_time: trace.meta.reference_time.clone(),
         ..Default::default()
     };
-    let (mut last, mut last_packet) = (None, None);
     for row in 0..ix.len() {
         if ix.group[row] != group {
             continue;
@@ -248,20 +247,15 @@ pub fn derive_endpoint(file: &LoadedFile, trace: &Trace, group: u32) -> Endpoint
                 .add(WarningKind::RelativeTimeOverflow, Some(ix.offset[row]));
             continue;
         }
-        last = Some(t);
         let kind = kinds.get(ix.name[row] as usize).copied().flatten();
         if let Some(k) = kind {
             rows[k as usize].push(row as u32);
-            if k != Kind::Lost {
-                last_packet = Some(t);
-            }
         }
         if matches!(kind, None | Some(Kind::Lost)) {
             e.ticks.push(Mark { t, row: row as u32 });
             e.tick_names.push(ix.name[row]);
         }
     }
-    e.end = last_packet.or(last).unwrap_or(start);
     let w = &mut e.warnings;
     let offset_of = |row: u32| Some(ix.offset[row as usize]);
     let mark = |row: u32| Mark {
@@ -322,6 +316,17 @@ pub fn derive_endpoint(file: &LoadedFile, trace: &Trace, group: u32) -> Endpoint
             Parsed::Malformed => w.add(WarningKind::MalformedEventData, offset_of(row)),
         });
     }
+    e.end = [
+        e.sent.last().map(|p| p.t),
+        e.received.last().map(|p| p.t),
+        e.dropped.last().map(|m| m.t),
+        e.buffered.last().map(|m| m.t),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(f64::max)
+    .or_else(|| e.ticks.last().map(|m| m.t))
+    .unwrap_or(start);
     e
 }
 
@@ -1244,6 +1249,25 @@ mod tests {
         let e = derive_endpoint(&f, trace(&f, 0), 7);
         assert_eq!((e.start, e.end, e.ticks.len()), (0.0, 0.0, 0));
     }
+
+    #[test]
+    fn the_lane_ends_at_its_last_drawn_packet_event() {
+        // A malformed packet_sent draws nothing, so it does not extend the lane.
+        let f = events(&[
+            &packet(1.0, "sent", "1RTT", 0, ""),
+            r#"{"time": 2, "name": "loglevel:info", "data": {}}"#,
+            r#"{"time": 3, "name": "quic:packet_sent", "data": {}}"#,
+            r#"{"time": 4, "name": "quic:packet_sent", "data": {"header": "x"}}"#,
+        ]);
+        assert_eq!(derive_endpoint(&f, trace(&f, 0), 0).end, 1.0);
+        // With no drawn packet event the lane ends at its last tick.
+        let f = events(&[
+            r#"{"time": 1, "name": "quic:packet_sent", "data": {"header": "x"}}"#,
+            r#"{"time": 2, "name": "loglevel:info", "data": {}}"#,
+        ]);
+        assert_eq!(derive_endpoint(&f, trace(&f, 0), 0).end, 2.0);
+    }
+
     /// A file with a client trace and a server trace; `common` is each
     /// trace's `common_fields` JSON (or "").
     fn pair_file(client: &[&str], server: &[&str], common: [&str; 2]) -> LoadedFile {
