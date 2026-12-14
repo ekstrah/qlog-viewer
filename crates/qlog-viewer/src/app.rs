@@ -179,8 +179,24 @@ const TICKS_MENU_HEIGHT: f32 = 300.0;
 /// How much raw text a warning's offset link shows.
 const RAW_SNIPPET: usize = 4096;
 
+/// Adds the bundled Hack font as the last fallback of the proportional
+/// family: only it has the arrows `→` and `↔` the diagram's text uses, and a
+/// system without fonts of its own would show them as missing glyphs.
+fn add_arrow_font(ctx: &egui::Context) {
+    let hack = egui::FontDefinitions::default().font_data["Hack"].clone();
+    ctx.add_font(egui::epaint::text::FontInsert::new(
+        "Hack-fallback",
+        (*hack).clone(),
+        vec![egui::epaint::text::InsertFontFamily {
+            family: egui::FontFamily::Proportional,
+            priority: egui::epaint::text::FontPriority::Lowest,
+        }],
+    ));
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, paths: Vec<PathBuf>) -> Self {
+        add_arrow_font(ctx);
         let mut app = App {
             files: Vec::new(),
             selection: None,
@@ -1445,6 +1461,20 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_proportional_family_has_the_arrows() {
+        let has = |ctx: &egui::Context| {
+            ctx.run_ui(Default::default(), |_| {})
+                .textures_delta
+                .clear();
+            ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(14.0), "→↔"))
+        };
+        assert!(!has(&egui::Context::default()));
+        let ctx = egui::Context::default();
+        add_arrow_font(&ctx);
+        assert!(has(&ctx));
+    }
 
     #[test]
     fn detail_rebuilds_only_on_a_new_selection() {
