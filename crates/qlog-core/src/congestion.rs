@@ -141,12 +141,11 @@ enum Frame {
 /// `frame_type`, read alone (spec §5.8: frames are decoded in two stages).
 /// Any value that is not the string `ack` or `path_ack` is `Other`: an
 /// extension frame may use any value (Figure 53).
+#[derive(Clone, Copy, PartialEq)]
 enum FrameType {
     Ack,
     PathAck,
     Other,
-    /// Text that held invalid UTF-8 (read as U+FFFD, see [`parse`]).
-    Bad,
 }
 
 impl<'de> Deserialize<'de> for FrameType {
@@ -162,7 +161,6 @@ impl<'de> Deserialize<'de> for FrameType {
                 Ok(match v {
                     "ack" => FrameType::Ack,
                     "path_ack" => FrameType::PathAck,
-                    _ if v.contains('\u{FFFD}') => FrameType::Bad,
                     _ => FrameType::Other,
                 })
             }
@@ -198,7 +196,21 @@ impl<'de> Deserialize<'de> for FrameType {
 /// an object) or an `ack` / `path_ack` frame that does not match its
 /// definition. Only the fields this view reads are checked (spec §5.8): an
 /// `ack`'s `ack_delay` and every extension field are not.
-struct FrameElem(Result<Frame, ()>);
+struct FrameElem {
+    frame: Result<Frame, ()>,
+    /// `frame_type` is text with a U+FFFD: bad bytes if the event was decoded
+    /// lossily (see [`parse`]).
+    replaced: bool,
+}
+
+impl FrameElem {
+    fn bad() -> FrameElem {
+        FrameElem {
+            frame: Err(()),
+            replaced: false,
+        }
+    }
+}
 
 impl<'de> Deserialize<'de> for FrameElem {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -211,72 +223,86 @@ impl<'de> Deserialize<'de> for FrameElem {
                 f.write_str("any JSON value")
             }
             fn visit_str<E>(self, _: &str) -> Result<FrameElem, E> {
-                Ok(FrameElem(Err(())))
+                Ok(FrameElem::bad())
             }
             fn visit_bool<E>(self, _: bool) -> Result<FrameElem, E> {
-                Ok(FrameElem(Err(())))
+                Ok(FrameElem::bad())
             }
             fn visit_i64<E>(self, _: i64) -> Result<FrameElem, E> {
-                Ok(FrameElem(Err(())))
+                Ok(FrameElem::bad())
             }
             fn visit_u64<E>(self, _: u64) -> Result<FrameElem, E> {
-                Ok(FrameElem(Err(())))
+                Ok(FrameElem::bad())
             }
             fn visit_f64<E>(self, _: f64) -> Result<FrameElem, E> {
-                Ok(FrameElem(Err(())))
+                Ok(FrameElem::bad())
             }
             fn visit_unit<E>(self) -> Result<FrameElem, E> {
-                Ok(FrameElem(Err(())))
+                Ok(FrameElem::bad())
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<FrameElem, A::Error> {
                 while a.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(FrameElem(Err(())))
+                Ok(FrameElem::bad())
             }
             // Stage one: `frame_type`, and the two fields an ack needs kept
             // as raw JSON (they may come first); everything else is skipped
             // without being read, so it cannot fail the frame.
             fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<FrameElem, A::Error> {
-                let mut kind = None;
-                let mut duplicate = false;
+                let mut kind: Option<Box<RawValue>> = None;
                 let mut path_id: Option<Box<RawValue>> = None;
                 let mut ranges: Option<Box<RawValue>> = None;
+                let (mut dup_type, mut dup_other) = (false, false);
                 while let Some(key) = a.next_key::<std::borrow::Cow<str>>()? {
                     match key.as_ref() {
                         "frame_type" => {
-                            duplicate |= kind.is_some();
-                            kind = Some(a.next_value::<FrameType>()?);
+                            dup_type |= kind.is_some();
+                            kind = Some(a.next_value()?);
                         }
-                        "path_id" => path_id = Some(a.next_value()?),
-                        "acked_ranges" => ranges = Some(a.next_value()?),
+                        "path_id" => {
+                            dup_other |= path_id.is_some();
+                            path_id = Some(a.next_value()?);
+                        }
+                        "acked_ranges" => {
+                            dup_other |= ranges.is_some();
+                            ranges = Some(a.next_value()?);
+                        }
                         _ => {
                             a.next_value::<IgnoredAny>()?;
                         }
                     }
                 }
-                // Not I-JSON (main-schema-15 §11.3: unique member names).
-                if duplicate {
-                    return Ok(FrameElem(Err(())));
-                }
-                // Stage two, for `ack` and `path_ack` only. `null` is a wrong
-                // type, not an absent field.
-                let ranges = || {
-                    ranges.as_ref().map_or(Ok(None), |r| {
-                        serde_json::from_str::<Vec<AckRange>>(r.get())
-                            .map(Some)
-                            .map_err(|_| ())
-                    })
+                // A frame_type that cannot be read (1e400, say) is not a type
+                // this view knows: an extension frame (Figure 53).
+                let replaced = kind.as_ref().is_some_and(|k| k.get().contains('\u{FFFD}'));
+                let kind = kind.map_or(FrameType::Other, |k| {
+                    serde_json::from_str(k.get()).unwrap_or(FrameType::Other)
+                });
+                let frame = if dup_type {
+                    // Not I-JSON (main-schema-15 §11.3: unique member names).
+                    Err(())
+                } else {
+                    // Stage two, for `ack` and `path_ack` only. `null` is a
+                    // wrong type, not an absent field.
+                    let ranges = || {
+                        ranges.as_ref().map_or(Ok(None), |r| {
+                            serde_json::from_str::<Vec<AckRange>>(r.get())
+                                .map(Some)
+                                .map_err(|_| ())
+                        })
+                    };
+                    match kind {
+                        _ if dup_other && !matches!(kind, FrameType::Other) => Err(()),
+                        FrameType::Ack => ranges().map(Frame::Ack),
+                        FrameType::PathAck => match &path_id {
+                            Some(p) => serde_json::from_str::<crate::num::Uint32>(p.get())
+                                .map_err(|_| ())
+                                .and_then(|p| Ok(Frame::PathAck(p.0, ranges()?))),
+                            None => Err(()),
+                        },
+                        FrameType::Other => Ok(Frame::Other),
+                    }
                 };
-                Ok(FrameElem(match kind {
-                    Some(FrameType::Ack) => ranges().map(Frame::Ack),
-                    Some(FrameType::PathAck) => match &path_id {
-                        Some(p) => serde_json::from_str::<crate::num::Uint32>(p.get())
-                            .map_err(|_| ())
-                            .and_then(|p| Ok(Frame::PathAck(p.0, ranges()?))),
-                        None => Err(()),
-                    },
-                    Some(FrameType::Bad) => Err(()),
-                    _ => Ok(Frame::Other),
-                }))
+                Ok(FrameElem { frame, replaced })
             }
         }
         d.deserialize_any(V)
@@ -297,6 +323,27 @@ struct Sent {
 struct Received {
     header: Option<Header>,
     frames: Option<Vec<FrameElem>>,
+    /// Set by [`parse`] when the event was decoded lossily.
+    #[serde(skip)]
+    lossy: bool,
+}
+
+/// A type the view reads from an event's `data`. Only `Received` cares how
+/// the event was decoded.
+trait Decoded {
+    fn decoded_lossily(&mut self) {}
+}
+
+impl Decoded for Sent {}
+impl Decoded for Acked {}
+impl Decoded for Lost {}
+impl Decoded for Metrics {}
+impl Decoded for State {}
+
+impl Decoded for Received {
+    fn decoded_lossily(&mut self) {
+        self.lossy = true;
+    }
 }
 
 /// QUICPacketsAcked (quic-events-14 §5.9).
@@ -343,12 +390,18 @@ enum Parsed<T> {
 
 /// With `lossy`, an event that fails to parse and holds invalid UTF-8 is
 /// parsed again with each bad sequence read as U+FFFD, so that a bad string in
-/// one frame fails that frame (which reads it as a wrong value) and not the
-/// whole event. Parts the view does not read never fail the parse.
-fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8], lossy: bool) -> Parsed<T> {
+/// one frame fails that frame and not the whole event. The caller then checks
+/// the strings it reads for U+FFFD (in a strict decode, U+FFFD is a normal
+/// character). Parts the view does not read never fail the parse.
+fn parse<T: serde::de::DeserializeOwned + Decoded>(bytes: &[u8], lossy: bool) -> Parsed<T> {
     let result = match serde_json::from_slice::<Event<T>>(bytes) {
         Err(_) if lossy && std::str::from_utf8(bytes).is_err() => {
-            serde_json::from_str(&String::from_utf8_lossy(bytes))
+            serde_json::from_str(&String::from_utf8_lossy(bytes)).map(|mut e: Event<T>| {
+                if let Some(d) = &mut e.data {
+                    d.decoded_lossily();
+                }
+                e
+            })
         }
         r => r,
     };
@@ -361,7 +414,7 @@ fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8], lossy: bool) -> Parsed<T>
 
 /// Parses `rows` in parallel, a chunk at a time, and hands each result to
 /// `apply` in row order.
-fn each<T: serde::de::DeserializeOwned + Send>(
+fn each<T: serde::de::DeserializeOwned + Decoded + Send>(
     file: &LoadedFile,
     trace: &Trace,
     rows: &[u32],
@@ -595,11 +648,20 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32) -> CongestionData {
                         w.add(WarningKind::PacketHeaderMissing, offset_of(row));
                         return;
                     };
-                    for frame in r.frames.into_iter().flatten() {
+                    // After a lossy decode, U+FFFD in a string read here is bad bytes.
+                    if r.lossy && h.packet_type.contains('\u{FFFD}') {
+                        w.add(WarningKind::MalformedEventData, offset_of(row));
+                        return;
+                    }
+                    for elem in r.frames.into_iter().flatten() {
+                        if r.lossy && elem.replaced {
+                            w.add(WarningKind::MalformedEventData, offset_of(row));
+                            continue;
+                        }
                         // An ack frame acks the space of the packet carrying it, on
                         // that packet's path; a path_ack frame names its path, in
                         // the application data space (multipath-00 §8.1).
-                        let (path, ranges) = match frame.0 {
+                        let (path, ranges) = match elem.frame {
                             Ok(Frame::Other) => continue,
                             Ok(Frame::Ack(ranges)) => (None, ranges),
                             Ok(Frame::PathAck(p, ranges)) => (Some(p), ranges),
@@ -1266,5 +1328,67 @@ mod tests {
             derive0(&f).warnings.count(WarningKind::MalformedEventData),
             1
         );
+    }
+
+    #[test]
+    fn invalid_utf8_in_the_packet_type_warns_for_the_event() {
+        let f = file_bad_utf8(&[
+            &sent(1.0, "1RTT", 0, 10),
+            r#"{"time": 2, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT@@"}, "frames": [{"frame_type": "ack", "acked_ranges": [[0]]}]}}"#,
+        ]);
+        let d = derive0(&f);
+        assert_eq!(d.warnings.count(WarningKind::MalformedEventData), 1);
+        assert_eq!(d.warnings.total(), 1);
+        assert!(d.acked.is_empty());
+    }
+
+    #[test]
+    fn a_real_replacement_character_is_an_ordinary_character() {
+        // U+FFFD means bad bytes only when the event was decoded lossily.
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            &received(
+                "{\"frame_type\": \"x:\u{FFFD}\"}, {\"frame_type\": \"ack\", \"acked_ranges\": [[0]]}",
+            ),
+        ]);
+        let d = derive0(&f);
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(ys(&d.acked), vec![10.0]);
+    }
+
+    #[test]
+    fn an_unreadable_extension_frame_type_does_not_fail_the_event() {
+        let f = file(&[
+            &sent(1.0, "1RTT", 0, 10),
+            &received(
+                r#"{"frame_type": 1e400}, {"frame_type": [1e400]}, {"frame_type": "ack", "acked_ranges": [[0]]}"#,
+            ),
+        ]);
+        let d = derive0(&f);
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(ys(&d.acked), vec![10.0]);
+    }
+
+    #[test]
+    fn duplicate_path_id_and_acked_ranges_warn_for_that_frame() {
+        for frame in [
+            r#"{"frame_type": "path_ack", "path_id": 1, "path_id": 0, "acked_ranges": [[0]]}"#,
+            r#"{"frame_type": "ack", "acked_ranges": [[5]], "acked_ranges": [[0]]}"#,
+        ] {
+            let f = file(&[
+                &sent(1.0, "1RTT", 0, 10),
+                &received(&format!(
+                    r#"{frame}, {{"frame_type": "ack", "acked_ranges": [[0]]}}"#
+                )),
+            ]);
+            let d = derive0(&f);
+            assert_eq!(
+                d.warnings.count(WarningKind::MalformedEventData),
+                1,
+                "{frame}"
+            );
+            assert_eq!(d.warnings.total(), 1, "{frame}");
+            assert_eq!(ys(&d.acked), vec![10.0], "{frame}");
+        }
     }
 }
