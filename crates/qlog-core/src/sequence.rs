@@ -1,8 +1,14 @@
 //! Sequence diagram data (spec §6.4): the client and server lanes, packets
 //! matched across two traces, and the clock alignment between them.
 
+use serde::Deserialize;
+
+use crate::LoadedFile;
+use crate::congestion::{Decoded, Header, Parsed, each};
+use crate::filter;
 use crate::head::ReferenceTime;
 use crate::index::DEFAULT_GROUP;
+use crate::quic::{PacketNumberSpace, present};
 use crate::trace::{Trace, VantagePoint, VantagePointFlow, VantagePointType};
 use crate::warnings::{WarningKind, Warnings};
 
@@ -74,6 +80,243 @@ pub fn suggested_pair(a: &Trace, ga: u32, b: &Trace, gb: u32) -> bool {
         )
     );
     same_group && opposite
+}
+
+/// A packet's matching key without its direction (spec §6.4): packet number
+/// space, `path_id` or absent, `packet_number`. An absent `path_id` is its own
+/// value, never path 0 (multipath-00 §6); with it, 1-RTT packets match on
+/// (`path_id`, `packet_number`) as multipath-00 §6.1 requires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PacketKey {
+    pub space: PacketNumberSpace,
+    pub path_id: Option<u32>,
+    pub number: u64,
+}
+
+impl PacketKey {
+    /// The key of the packet a PacketHeader (quic-events-14 §8.8) describes,
+    /// carried on `path_id`. None for packet types without a packet number
+    /// space (§8.6, §8.7) and for headers without `packet_number`.
+    fn of(h: &Header, path_id: Option<u32>) -> Option<PacketKey> {
+        Some(PacketKey {
+            space: PacketNumberSpace::of_packet_type(&h.packet_type)?,
+            path_id,
+            number: h.packet_number?.0,
+        })
+    }
+}
+
+/// One `quic:packet_sent` or `quic:packet_received` of an endpoint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Packet {
+    /// Resolved time in ms (spec §5.6), on the trace's own clock.
+    pub t: f64,
+    /// The event's index row in its trace.
+    pub row: u32,
+    /// None when the packet cannot be matched (see [`PacketKey::of`]).
+    pub key: Option<PacketKey>,
+}
+
+/// An event drawn at its time on its lane: a tick or a marker.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    /// Resolved time in ms (spec §5.6), on the trace's own clock.
+    pub t: f64,
+    pub row: u32,
+}
+
+/// What one (trace, group) puts on its lane (spec §6.4). Every list is in
+/// time order.
+#[derive(Debug, Default)]
+pub struct Endpoint {
+    /// The resolved time of the group's first event.
+    pub start: f64,
+    /// The resolved time of the group's last `packet_sent`,
+    /// `packet_received`, `packet_dropped` or `packet_buffered`, or of its
+    /// last event if it has none of these.
+    pub end: f64,
+    pub sent: Vec<Packet>,
+    pub received: Vec<Packet>,
+    /// The keys of the packets this endpoint declared lost (quic-events-14
+    /// §7.4), sorted, each once.
+    pub lost: Vec<PacketKey>,
+    /// `quic:packet_dropped` (quic-events-14 §5.7).
+    pub dropped: Vec<Mark>,
+    /// `quic:packet_buffered` (quic-events-14 §5.8).
+    pub buffered: Vec<Mark>,
+    /// Every other event of the group, `packet_lost` included: ticks on the
+    /// lane (spec §6.4).
+    pub ticks: Vec<Mark>,
+    /// The name of each tick, as an index into `names`.
+    pub tick_names: Vec<u16>,
+    /// The trace's event names (`EventIndex::names`).
+    pub names: Vec<String>,
+    /// The trace's reference time (spec §5.5), for θ_epoch.
+    pub reference_time: Option<ReferenceTime>,
+    /// Warnings found while deriving (spec §9.2). Their offsets are in this
+    /// endpoint's file.
+    pub warnings: Warnings,
+}
+
+/// The event names the sequence diagram reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Sent,
+    Received,
+    Lost,
+    Dropped,
+    Buffered,
+}
+
+fn kind_of(name: &str) -> Option<Kind> {
+    match name {
+        "quic:packet_sent" => Some(Kind::Sent),
+        "quic:packet_received" => Some(Kind::Received),
+        "quic:packet_lost" => Some(Kind::Lost),
+        "quic:packet_dropped" => Some(Kind::Dropped),
+        "quic:packet_buffered" => Some(Kind::Buffered),
+        _ => None,
+    }
+}
+
+/// QUICPacketSent, QUICPacketReceived (quic-events-14 §5.5, Figure 14;
+/// §5.6, Figure 15) and QUICPacketLost (§7.4, Figure 38): only the header.
+/// It is required in the first two; a missing one is warned.
+#[derive(Deserialize)]
+struct WithHeader {
+    #[serde(default, deserialize_with = "present")]
+    header: Option<Header>,
+}
+
+impl Decoded for WithHeader {}
+
+/// QUICPacketDropped (quic-events-14 §5.7, Figure 16) and QUICPacketBuffered
+/// (§5.8, Figure 17): only the trigger, which must be one the draft lists.
+#[derive(Deserialize)]
+struct WithTrigger {
+    #[serde(default, deserialize_with = "present")]
+    trigger: Option<String>,
+}
+
+impl Decoded for WithTrigger {}
+
+/// The packet_dropped triggers of quic-events-14 §5.7, Figure 16.
+const DROP_TRIGGERS: [&str; 9] = [
+    "internal_error",
+    "rejected",
+    "unsupported",
+    "invalid",
+    "duplicate",
+    "connection_unknown",
+    "decryption_failure",
+    "keys_unavailable",
+    "general",
+];
+
+/// The packet_buffered triggers of quic-events-14 §5.8, Figure 17.
+const BUFFER_TRIGGERS: [&str; 2] = ["backpressure", "keys_unavailable"];
+
+/// Derives what group `group` of `trace` puts on its lane. Events are parsed
+/// in parallel, a chunk at a time (spec §5.8).
+pub fn derive_endpoint(file: &LoadedFile, trace: &Trace, group: u32) -> Endpoint {
+    let ix = &trace.events;
+    let start = filter::group_start(ix, Some(group)).unwrap_or(0.0);
+    let kinds: Vec<Option<Kind>> = ix.names.iter().map(|n| kind_of(n)).collect();
+    let mut rows: [Vec<u32>; 5] = Default::default();
+    let mut e = Endpoint {
+        start,
+        names: ix.names.clone(),
+        reference_time: trace.meta.reference_time.clone(),
+        ..Default::default()
+    };
+    let (mut last, mut last_packet) = (None, None);
+    for row in 0..ix.len() {
+        if ix.group[row] != group {
+            continue;
+        }
+        let t = ix.time_ms[row];
+        // Two finite times far apart (-1e308, 1e308) differ by infinity; such
+        // an event cannot be placed on the time axis.
+        if !(t - start).is_finite() {
+            e.warnings
+                .add(WarningKind::RelativeTimeOverflow, Some(ix.offset[row]));
+            continue;
+        }
+        last = Some(t);
+        let kind = kinds.get(ix.name[row] as usize).copied().flatten();
+        if let Some(k) = kind {
+            rows[k as usize].push(row as u32);
+            if k != Kind::Lost {
+                last_packet = Some(t);
+            }
+        }
+        if matches!(kind, None | Some(Kind::Lost)) {
+            e.ticks.push(Mark { t, row: row as u32 });
+            e.tick_names.push(ix.name[row]);
+        }
+    }
+    e.end = last_packet.or(last).unwrap_or(start);
+    let w = &mut e.warnings;
+    let offset_of = |row: u32| Some(ix.offset[row as usize]);
+    let mark = |row: u32| Mark {
+        t: ix.time_ms[row as usize],
+        row,
+    };
+
+    for (kind, out) in [(Kind::Sent, &mut e.sent), (Kind::Received, &mut e.received)] {
+        each::<WithHeader>(file, trace, &rows[kind as usize], false, |row, p| match p {
+            Parsed::Ok(WithHeader { header: Some(h) }) => out.push(Packet {
+                t: ix.time_ms[row as usize],
+                row,
+                key: PacketKey::of(&h, ix.path_id(row as usize)),
+            }),
+            Parsed::Ok(WithHeader { header: None }) => {
+                w.add(WarningKind::PacketHeaderMissing, offset_of(row));
+            }
+            Parsed::NoData => {}
+            Parsed::Malformed => w.add(WarningKind::MalformedEventData, offset_of(row)),
+        });
+    }
+    // multipath-00 §6: a packet_lost's path_id is the path that carried the
+    // lost packet, so it keys like that packet's packet_sent.
+    let lost = &rows[Kind::Lost as usize];
+    each::<WithHeader>(file, trace, lost, false, |row, p| match p {
+        Parsed::Ok(WithHeader { header }) => {
+            if let Some(key) = header.and_then(|h| PacketKey::of(&h, ix.path_id(row as usize))) {
+                e.lost.push(key);
+            }
+        }
+        Parsed::NoData => {}
+        Parsed::Malformed => w.add(WarningKind::MalformedEventData, offset_of(row)),
+    });
+    e.lost.sort_unstable();
+    e.lost.dedup();
+    for (kind, out, allowed, warning) in [
+        (
+            Kind::Dropped,
+            &mut e.dropped,
+            &DROP_TRIGGERS[..],
+            WarningKind::DropTrigger,
+        ),
+        (
+            Kind::Buffered,
+            &mut e.buffered,
+            &BUFFER_TRIGGERS[..],
+            WarningKind::BufferTrigger,
+        ),
+    ] {
+        each::<WithTrigger>(file, trace, &rows[kind as usize], false, |row, p| match p {
+            Parsed::Ok(d) => {
+                if d.trigger.as_deref().is_some_and(|t| !allowed.contains(&t)) {
+                    w.add(warning, offset_of(row));
+                }
+                out.push(mark(row));
+            }
+            Parsed::NoData => {}
+            Parsed::Malformed => w.add(WarningKind::MalformedEventData, offset_of(row)),
+        });
+    }
+    e
 }
 
 /// How θ was chosen (spec §6.4, "Choosing θ", steps 1 to 5).
@@ -448,5 +691,211 @@ mod tests {
         assert_eq!(theta_epoch(Some(&client), Some(&unknown)), None);
         let monotonic = rt("monotonic", "unknown");
         assert_eq!(theta_epoch(Some(&monotonic), Some(&client)), None);
+    }
+
+    /// A one-trace file whose events are the given JSON objects.
+    fn events(list: &[&str]) -> LoadedFile {
+        let s = format!(
+            r#"{{{HEADER}, "traces": [{{"event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [{}]}}]}}"#,
+            list.join(",")
+        );
+        load_bytes(s.into_bytes()).unwrap()
+    }
+
+    /// A packet event: `name` is `sent` or `received`, `path` is "" or a
+    /// `"path_id": n, ` field.
+    fn packet(t: f64, name: &str, ty: &str, pn: u64, path: &str) -> String {
+        format!(
+            r#"{{"time": {t}, "name": "quic:packet_{name}", {path}"data": {{"header": {{"packet_type": "{ty}", "packet_number": {pn}}}}}}}"#
+        )
+    }
+
+    fn key(space: PacketNumberSpace, path_id: Option<u32>, number: u64) -> PacketKey {
+        PacketKey {
+            space,
+            path_id,
+            number,
+        }
+    }
+
+    #[test]
+    fn an_endpoint_collects_packets_marks_and_ticks_in_time_order() {
+        use PacketNumberSpace::*;
+        let f = events(&[
+            r#"{"time": 2, "name": "quic:parameters_set", "data": {}}"#,
+            &packet(3.0, "sent", "initial", 0, ""),
+            &packet(4.0, "received", "1RTT", 0, r#""path_id": 0, "#),
+            &packet(5.0, "sent", "1RTT", 0, ""),
+            // No packet number space, or no packet number: kept, unmatched.
+            r#"{"time": 6, "name": "quic:packet_received", "data": {"header": {"packet_type": "retry"}}}"#,
+            r#"{"time": 6.5, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT"}}}"#,
+            r#"{"time": 7, "name": "quic:packet_dropped", "data": {"trigger": "duplicate"}}"#,
+            r#"{"time": 8, "name": "quic:packet_buffered", "data": {"header": {"packet_type": "1RTT"}}}"#,
+            r#"{"time": 9, "name": "quic:packet_lost", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}}}"#,
+            r#"{"time": 9, "name": "quic:packet_lost", "data": {"header": {"packet_type": "1RTT", "packet_number": "0"}}}"#,
+            r#"{"time": 9.5, "name": "quic:packet_lost", "data": {"trigger": "pto_expired"}}"#,
+            r#"{"time": 10, "name": "quic:connection_closed", "data": {}}"#,
+            r#"{"time": 11, "name": "quic:packet_sent", "group_id": "other", "data": {"header": {"packet_type": "1RTT", "packet_number": 9}}}"#,
+        ]);
+        let e = derive_endpoint(&f, trace(&f, 0), 0);
+        assert!(e.warnings.is_empty(), "{:?}", e.warnings);
+        assert_eq!((e.start, e.end), (2.0, 8.0));
+        let sent: Vec<_> = e.sent.iter().map(|p| (p.t, p.row, p.key)).collect();
+        assert_eq!(
+            sent,
+            vec![
+                (3.0, 1, Some(key(Initial, None, 0))),
+                (5.0, 3, Some(key(ApplicationData, None, 0))),
+                (6.5, 5, None),
+            ]
+        );
+        let received: Vec<_> = e.received.iter().map(|p| (p.t, p.key)).collect();
+        // path_id 0 is not "absent" (multipath-00 §6).
+        assert_eq!(
+            received,
+            vec![(4.0, Some(key(ApplicationData, Some(0), 0))), (6.0, None)]
+        );
+        // The same lost packet twice is one key; a loss without a header has none.
+        assert_eq!(e.lost, vec![key(ApplicationData, None, 0)]);
+        assert_eq!(e.dropped, vec![Mark { t: 7.0, row: 6 }]);
+        assert_eq!(e.buffered, vec![Mark { t: 8.0, row: 7 }]);
+        let ticks: Vec<_> = e
+            .ticks
+            .iter()
+            .zip(&e.tick_names)
+            .map(|(m, &n)| (m.t, e.names[n as usize].as_str()))
+            .collect();
+        assert_eq!(
+            ticks,
+            vec![
+                (2.0, "quic:parameters_set"),
+                (9.0, "quic:packet_lost"),
+                (9.0, "quic:packet_lost"),
+                (9.5, "quic:packet_lost"),
+                (10.0, "quic:connection_closed"),
+            ]
+        );
+        // The other group has only its own packet.
+        let other = trace(&f, 0)
+            .groups
+            .iter()
+            .position(|g| g == "other")
+            .unwrap() as u32;
+        let o = derive_endpoint(&f, trace(&f, 0), other);
+        assert_eq!((o.sent.len(), o.received.len(), o.ticks.len()), (1, 0, 0));
+        assert_eq!((o.start, o.end), (11.0, 11.0));
+    }
+
+    #[test]
+    fn bad_packet_data_is_skipped_with_a_warning() {
+        let f = events(&[
+            // header is required (quic-events-14 §5.5, §5.6).
+            r#"{"time": 1, "name": "quic:packet_sent", "data": {"raw": {"length": 5}}}"#,
+            r#"{"time": 2, "name": "quic:packet_received", "data": {}}"#,
+            // Wrong types (spec §5.8).
+            r#"{"time": 3, "name": "quic:packet_sent", "data": {"header": {"packet_type": 1}}}"#,
+            r#"{"time": 4, "name": "quic:packet_lost", "data": {"header": "x"}}"#,
+            r#"{"time": 5, "name": "quic:packet_dropped", "data": {"trigger": 5}}"#,
+            // Triggers outside quic-events-14 §5.7 and §5.8.
+            r#"{"time": 6, "name": "quic:packet_dropped", "data": {"trigger": "padding_packet"}}"#,
+            r#"{"time": 7, "name": "quic:packet_buffered", "data": {"trigger": "keys_unavailable"}}"#,
+            r#"{"time": 8, "name": "quic:packet_buffered", "data": {"trigger": "later"}}"#,
+            // No data at all: the index warned already.
+            r#"{"time": 9, "name": "quic:packet_sent"}"#,
+        ]);
+        let e = derive_endpoint(&f, trace(&f, 0), 0);
+        assert!(e.sent.is_empty() && e.received.is_empty() && e.lost.is_empty());
+        assert_eq!(e.warnings.count(WarningKind::PacketHeaderMissing), 2);
+        assert_eq!(e.warnings.count(WarningKind::MalformedEventData), 3);
+        assert_eq!(e.warnings.count(WarningKind::DropTrigger), 1);
+        assert_eq!(e.warnings.count(WarningKind::BufferTrigger), 1);
+        assert_eq!(e.warnings.total(), 7);
+        // Drops and buffers with a draft trigger, or an unknown one, are drawn.
+        assert_eq!(e.dropped.len(), 1);
+        assert_eq!(e.buffered.len(), 2);
+    }
+
+    #[test]
+    fn an_explicit_null_is_wrong_typed_not_absent() {
+        // `? key: T` allows absence, never null (spec §9.2), as in the
+        // congestion view.
+        let f = events(&[
+            r#"{"time": 1, "name": "quic:packet_sent", "data": {"header": null}}"#,
+            r#"{"time": 2, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": null}}}"#,
+            r#"{"time": 3, "name": "quic:packet_lost", "data": {"header": null}}"#,
+            r#"{"time": 4, "name": "quic:packet_dropped", "data": {"trigger": null}}"#,
+            r#"{"time": 5, "name": "quic:packet_buffered", "data": {}}"#,
+        ]);
+        let e = derive_endpoint(&f, trace(&f, 0), 0);
+        assert_eq!(e.warnings.count(WarningKind::MalformedEventData), 4);
+        assert_eq!(e.warnings.total(), 4);
+        assert!(e.sent.is_empty() && e.received.is_empty() && e.dropped.is_empty());
+        // An absent trigger is fine: the marker is drawn.
+        assert_eq!(e.buffered.len(), 1);
+    }
+
+    #[test]
+    fn frames_are_skipped_unread_so_a_bad_frame_keeps_the_packet() {
+        // `each` runs with `lossy: false`: `frames` is never read here, so
+        // invalid UTF-8 in an extension frame, a number out of range and an
+        // element that is not an object do not fail the event.
+        let frames = r#"[{"frame_type": "x:@@"}, {"frame_type": 1e400}, 7]"#;
+        let event = |t: u32, name: &str, pn: u64| {
+            format!(
+                r#"{{"time": {t}, "name": "quic:packet_{name}", "data": {{"header": {{"packet_type": "1RTT", "packet_number": {pn}}}, "frames": {frames}}}}}"#
+            )
+        };
+        let s = format!(
+            r#"{{{HEADER}, "traces": [{{"event_schemas": ["urn:ietf:params:qlog:events:quic"], "events": [{}, {}]}}]}}"#,
+            event(1, "sent", 0),
+            event(2, "received", 5),
+        );
+        let mut bytes = Vec::new();
+        for (i, part) in s.split("@@").enumerate() {
+            if i > 0 {
+                bytes.extend_from_slice(&[0xFF, 0xFE]);
+            }
+            bytes.extend_from_slice(part.as_bytes());
+        }
+        let f = load_bytes(bytes).unwrap();
+        let e = derive_endpoint(&f, trace(&f, 0), 0);
+        assert!(e.warnings.is_empty(), "{:?}", e.warnings);
+        let keys = |p: &[Packet]| p.iter().map(|p| p.key).collect::<Vec<_>>();
+        let app = PacketNumberSpace::ApplicationData;
+        assert_eq!(keys(&e.sent), vec![Some(key(app, None, 0))]);
+        assert_eq!(keys(&e.received), vec![Some(key(app, None, 5))]);
+    }
+
+    #[test]
+    fn events_too_far_from_the_group_start_are_skipped() {
+        let f = events(&[
+            &packet(-1e308, "sent", "1RTT", 0, ""),
+            &packet(0.0, "sent", "1RTT", 1, ""),
+            &packet(1e308, "sent", "1RTT", 2, ""),
+            r#"{"time": 1e308, "name": "quic:connection_closed", "data": {}}"#,
+        ]);
+        let e = derive_endpoint(&f, trace(&f, 0), 0);
+        assert_eq!(e.warnings.count(WarningKind::RelativeTimeOverflow), 2);
+        assert_eq!(e.sent.len(), 2);
+        assert!(e.ticks.is_empty());
+        assert!((e.end - e.start).is_finite());
+    }
+
+    #[test]
+    fn the_lane_ends_at_its_last_packet_or_else_its_last_event() {
+        let f = events(&[
+            &packet(1.0, "sent", "1RTT", 0, ""),
+            r#"{"time": 40, "name": "loglevel:info", "data": {}}"#,
+        ]);
+        assert_eq!(derive_endpoint(&f, trace(&f, 0), 0).end, 1.0);
+        let f = events(&[
+            r#"{"time": 3, "name": "loglevel:info", "data": {}}"#,
+            r#"{"time": 40, "name": "loglevel:info", "data": {}}"#,
+        ]);
+        let e = derive_endpoint(&f, trace(&f, 0), 0);
+        assert_eq!((e.start, e.end), (3.0, 40.0));
+        // An empty group: start and end at 0.
+        let e = derive_endpoint(&f, trace(&f, 0), 7);
+        assert_eq!((e.start, e.end, e.ticks.len()), (0.0, 0.0, 0));
     }
 }

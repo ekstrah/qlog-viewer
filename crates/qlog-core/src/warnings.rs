@@ -72,6 +72,10 @@ pub enum WarningKind {
     /// A matched packet's send and receive times are too far apart to
     /// subtract; it is not used for the clock alignment.
     ClockPairOverflow,
+    /// A `packet_dropped` trigger that the draft does not define.
+    DropTrigger,
+    /// A `packet_buffered` trigger that the draft does not define.
+    BufferTrigger,
 }
 
 impl WarningKind {
@@ -136,6 +140,8 @@ impl WarningKind {
             Self::ClockPairOverflow => {
                 "a matched packet's send and receive times overflow when subtracted; not used for the clock offset"
             }
+            Self::DropTrigger => "packet_dropped trigger is not a draft value",
+            Self::BufferTrigger => "packet_buffered trigger is not a draft value",
         }
     }
 
@@ -173,6 +179,8 @@ impl WarningKind {
             Self::ClockNoMatches | Self::ClockDrift | Self::ClockPairOverflow => {
                 "spec §6.4 (clock alignment is viewer behaviour; the drafts define none)"
             }
+            Self::DropTrigger => "quic-events-14 §5.7",
+            Self::BufferTrigger => "quic-events-14 §5.8",
         }
     }
 }
@@ -273,6 +281,8 @@ mod tests {
             ClockNoMatches,
             ClockDrift,
             ClockPairOverflow,
+            DropTrigger,
+            BufferTrigger,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());

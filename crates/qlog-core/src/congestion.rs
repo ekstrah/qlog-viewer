@@ -119,12 +119,13 @@ struct Event<T> {
     data: Option<T>,
 }
 
-/// PacketHeader (quic-events-14 §8.8, Figure 48): the fields this view reads.
+/// PacketHeader (quic-events-14 §8.8, Figure 48): the fields this view and
+/// the sequence diagram read.
 #[derive(Deserialize)]
-struct Header {
-    packet_type: String,
+pub(crate) struct Header {
+    pub(crate) packet_type: String,
     #[serde(default, deserialize_with = "present")]
-    packet_number: Option<Uint64>,
+    pub(crate) packet_number: Option<Uint64>,
 }
 
 /// What ACK matching needs of one `$QuicFrame` (quic-events-14 §8.13,
@@ -336,7 +337,7 @@ struct Received {
 
 /// A type the view reads from an event's `data`. Only `Received` cares how
 /// the event was decoded.
-trait Decoded {
+pub(crate) trait Decoded {
     fn decoded_lossily(&mut self) {}
 }
 
@@ -398,7 +399,7 @@ struct State {
 }
 
 /// The result of parsing one event's `data`.
-enum Parsed<T> {
+pub(crate) enum Parsed<T> {
     Ok(T),
     /// No `data`: already warned by the index (main-schema-15 §7).
     NoData,
@@ -432,7 +433,7 @@ fn parse<T: serde::de::DeserializeOwned + Decoded>(bytes: &[u8], lossy: bool) ->
 
 /// Parses `rows` in parallel, a chunk at a time, and hands each result to
 /// `apply` in row order.
-fn each<T: serde::de::DeserializeOwned + Decoded + Send>(
+pub(crate) fn each<T: serde::de::DeserializeOwned + Decoded + Send>(
     file: &LoadedFile,
     trace: &Trace,
     rows: &[u32],
