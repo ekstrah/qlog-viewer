@@ -280,8 +280,8 @@ fn navigate(pui: &mut PlotUi, x_max: f64, y_top: f64, stack: Rect) {
         }
     }
     let (x, y) = (
-        clamp_range(x.0, x.1, 0.0, x_max),
-        clamp_range(y.0, y.1, 0.0, y_top),
+        zoom_range(x.0, x.1, 0.0, x_max, MIN_X_WIDTH),
+        zoom_range(y.0, y.1, 0.0, y_top, MIN_Y_HEIGHT),
     );
     if x != (b.min()[0], b.max()[0]) {
         pui.set_plot_bounds_x(x.0..=x.1);
@@ -418,6 +418,27 @@ fn data_key(d: &CongestionData) -> Id {
 /// The id of the plot called `name` for the dataset with `key`.
 fn plot_id(name: &str, key: Id) -> Id {
     Id::unique(("qlog-viewer congestion plot", name, key))
+}
+
+/// The narrowest x range `navigate` produces, in ms.
+const MIN_X_WIDTH: f64 = 1e-6;
+/// The narrowest y range `navigate` produces, in the axis unit (bytes, packets or ms).
+const MIN_Y_HEIGHT: f64 = 1e-6;
+
+/// `lo..hi` made at least `floor` wide, but at least 1e-12 of its centre (above
+/// one f64 step there) and at most `min..max`: a narrower range is widened
+/// around its centre, then moved inside like [`clamp_range`]. The result is
+/// finite and ascending.
+fn zoom_range(lo: f64, hi: f64, min: f64, max: f64, floor: f64) -> (f64, f64) {
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        return (min, max);
+    }
+    let c = lo / 2.0 + hi / 2.0;
+    let floor = floor.max(1e-12 * c.abs()).min(max - min);
+    if hi - lo < floor {
+        return clamp_range(c - floor / 2.0, c + floor / 2.0, min, max);
+    }
+    clamp_range(lo, hi, min, max)
 }
 
 /// `lo..hi` moved into `min..max`: shifted back inside with its width kept, or
@@ -894,6 +915,117 @@ mod view_tests {
         }
         let b = bounds_of(&ctx, &d, "congestion rtt");
         assert!(b[1] > 1e308 && b[3] > 1e308, "{b:?}");
+    }
+
+    /// Wheel `per_step` on the plot at `at`, 60 frames in then 60 out; every frame of every plot must have a finite, ascending range of finite width, and the view must end on the opening one.
+    fn zoom_to_the_floor_and_back(mut d: CongestionData, end_ms: f64, ctrl: bool) {
+        d.end_ms = end_ms;
+        let (ctx, at) = opened(&d);
+        let open = bounds_of(&ctx, &d, "congestion rtt");
+        let modifiers = if ctrl {
+            egui::Modifiers::COMMAND
+        } else {
+            Default::default()
+        };
+        for sign in [1.0_f32, -1.0] {
+            for i in 0..60 {
+                let ev = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 300.0 * sign),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers,
+                };
+                run_with(
+                    &ctx,
+                    &d,
+                    1,
+                    false,
+                    vec![vec![egui::Event::PointerMoved(at), ev]],
+                );
+                for plot in ["congestion data", "congestion window", "congestion rtt"] {
+                    let b = bounds_of(&ctx, &d, plot);
+                    assert!(
+                        b.iter().all(|v| v.is_finite())
+                            && b[0] < b[1]
+                            && b[2] < b[3]
+                            && (b[1] - b[0]).is_finite()
+                            && (b[3] - b[2]).is_finite(),
+                        "{plot} step {i} sign {sign}: {b:?}"
+                    );
+                }
+            }
+        }
+        run_with(
+            &ctx,
+            &d,
+            30,
+            false,
+            vec![vec![egui::Event::PointerMoved(at), wheel(-5000.0)]],
+        );
+        let b = bounds_of(&ctx, &d, "congestion rtt");
+        for (got, want) in b.iter().zip(open) {
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-9 + 1e-9,
+                "{b:?} vs {open:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_wheel_cannot_zoom_to_a_zero_width_range() {
+        let d = data();
+        let end = d.end_ms;
+        zoom_to_the_floor_and_back(d, end, false);
+    }
+
+    #[test]
+    fn the_wheel_floor_holds_for_a_late_end_time() {
+        zoom_to_the_floor_and_back(data(), 2e12, false);
+    }
+
+    #[test]
+    fn the_wheel_floor_holds_for_the_largest_end_time() {
+        zoom_to_the_floor_and_back(data(), 1.79e308, false);
+    }
+
+    #[test]
+    fn ctrl_wheel_keeps_a_valid_y_range_at_the_floor() {
+        let d = data();
+        let end = d.end_ms;
+        zoom_to_the_floor_and_back(d, end, true);
+    }
+
+    #[test]
+    fn a_tiny_box_zoom_is_widened_to_the_floor() {
+        let d = data();
+        let (ctx, _) = opened(&d);
+        // What egui_plot leaves behind when a box a few points wide is released.
+        let id = plot_id("congestion data", data_key(&d));
+        let mut mem = egui_plot::PlotMemory::load(&ctx, id).expect("plot has memory");
+        mem.auto_bounds = egui::Vec2b::FALSE;
+        mem.set_bounds(egui_plot::PlotBounds::from_min_max(
+            [5.0, 100.0],
+            [5.0 + 1e-9, 100.0 + 1e-9],
+        ));
+        mem.store(&ctx, id);
+        run_with(&ctx, &d, 3, false, vec![]);
+        for plot in ["congestion data", "congestion window", "congestion rtt"] {
+            let b = bounds_of(&ctx, &d, plot);
+            assert!(b[1] - b[0] >= MIN_X_WIDTH * 0.999, "{plot}: {b:?}");
+        }
+        let b = bounds_of(&ctx, &d, "congestion data");
+        assert!(b[3] - b[2] >= MIN_Y_HEIGHT * 0.999, "{b:?}");
+    }
+
+    #[test]
+    fn the_floor_widens_around_the_centre_and_stays_inside() {
+        assert_eq!(zoom_range(5.0, 5.0, 0.0, 10.0, 2.0), (4.0, 6.0));
+        assert_eq!(zoom_range(0.0, 0.0, 0.0, 10.0, 2.0), (0.0, 2.0));
+        assert_eq!(zoom_range(10.0, 10.0, 0.0, 10.0, 2.0), (8.0, 10.0));
+        assert_eq!(zoom_range(1.0, 1.0, 0.0, 1.0, 2.0), (0.0, 1.0));
+        let (lo, hi) = zoom_range(1e300, 1e300, 0.0, f64::MAX, 1e-6);
+        assert!(lo < hi && (hi - lo).is_finite());
     }
 
     #[test]
