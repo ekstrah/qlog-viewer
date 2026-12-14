@@ -64,6 +64,14 @@ pub enum WarningKind {
     TimeNotFinite,
     /// An event whose time relative to the group's first event overflows.
     RelativeTimeOverflow,
+    /// No packets matched across the two traces of a merged sequence
+    /// diagram, so θ is not checked against them.
+    ClockNoMatches,
+    /// The matched packets allow no θ (θ_min > θ_max): the clocks drift.
+    ClockDrift,
+    /// A matched packet's send and receive times are too far apart to
+    /// subtract; it is not used for the clock alignment.
+    ClockPairOverflow,
 }
 
 impl WarningKind {
@@ -119,6 +127,15 @@ impl WarningKind {
             Self::RelativeTimeOverflow => {
                 "the time relative to the group's first event overflows; skipped"
             }
+            Self::ClockNoMatches => {
+                "no packets match between the two traces; the clock offset is not checked"
+            }
+            Self::ClockDrift => {
+                "no clock offset fits every matched packet (clock drift); the midpoint is used"
+            }
+            Self::ClockPairOverflow => {
+                "a matched packet's send and receive times overflow when subtracted; not used for the clock offset"
+            }
         }
     }
 
@@ -153,6 +170,9 @@ impl WarningKind {
             Self::NoRawLength => "spec §6.3; main-schema-15 §10",
             Self::TimeNotFinite => "main-schema-15 §7.1",
             Self::RelativeTimeOverflow => "spec §5.6",
+            Self::ClockNoMatches | Self::ClockDrift | Self::ClockPairOverflow => {
+                "spec §6.4 (clock alignment is viewer behaviour; the drafts define none)"
+            }
         }
     }
 }
@@ -250,6 +270,9 @@ mod tests {
             NoRawLength,
             TimeNotFinite,
             RelativeTimeOverflow,
+            ClockNoMatches,
+            ClockDrift,
+            ClockPairOverflow,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());
