@@ -617,20 +617,20 @@ mod tests {
 
     #[test]
     fn crowded_packets_are_drawn_per_column_in_their_dominant_type() {
-        // 1,000 packets of 10 bytes, 1-RTT but for Handshake 300 to 399.
+        // 1,000 packets of 20 bytes, 1-RTT but for Handshake 300 to 399.
         let packets: Vec<PacketBar> = (0..1000)
             .map(|i| PacketBar {
-                x: f64::from(i) * 10.0,
-                end: f64::from(i + 1) * 10.0,
-                length: 10,
+                x: f64::from(i) * 20.0,
+                end: f64::from(i + 1) * 20.0,
+                length: 20,
                 split: Some(SplitBar {
                     sizes: Split {
                         head: 2,
                         payload: 2,
                         prefix_missing: true,
                     },
-                    payload: f64::from(i) * 10.0 + 2.0,
-                    tag: f64::from(i) * 10.0 + 4.0,
+                    payload: f64::from(i) * 20.0 + 2.0,
+                    tag: f64::from(i) * 20.0 + 4.0,
                 }),
                 packet_type: if (300..400).contains(&i) {
                     PacketType::Handshake
@@ -644,25 +644,25 @@ mod tests {
         let p = Packetization {
             packet_dominant: Dominant::new(packets.iter().map(|b| (b.packet_type, b.length))),
             packets,
-            total: 10_000.0,
+            total: 20_000.0,
             ..Default::default()
         };
-        let l = layout(&p, &frame(0.0, 10_000.0));
+        let l = layout(&p, &frame(0.0, 20_000.0));
         let cols: Vec<(Rect, Color32)> = rects(&l.shapes);
         assert_eq!(cols.len(), 150);
-        // Column 50, 3333 to 3400 bytes, is Handshake; its middle is in
+        // Column 50, 6667 to 6800 bytes, is Handshake; its middle is in
         // packet 336.
         assert_eq!(cols[50].1, packet_color(PacketType::Handshake));
         assert_eq!(cols[0].1, packet_color(PacketType::OneRtt));
         // Packets 333 to 340 reach into it: in f64, its end is a hair past
-        // 3400, where packet 340 starts.
+        // 6800, where packet 340 starts.
         let Item::PacketColumn(336, c) = l.hits[50].item else {
             panic!("{:?}", l.hits[50].item)
         };
         assert_eq!((c.count, c.key), (8, PacketType::Handshake));
         assert_eq!(
             readout(&p, l.hits[50].item),
-            "column [3333, 3400), 8 packets, mostly handshake\nhandshake 336\n[3360, 3370) 10 bytes\npacket number (long-header prefix not logged) [3360, 3362) 2 bytes\npayload [3362, 3364) 2 bytes\nAEAD tag [3364, 3370) 16 bytes"
+            "column [6667, 6800), 8 packets, mostly handshake\nhandshake 336\n[6720, 6740) 20 bytes\npacket number (long-header prefix not logged) [6720, 6722) 2 bytes\npayload [6722, 6724) 2 bytes\nAEAD tag [6724, 6740) 16 bytes"
         );
         assert_eq!(event(&p, l.hits[50].item), Some(336));
         // No segments, marks or lines per packet in columns.
