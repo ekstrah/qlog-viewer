@@ -98,6 +98,9 @@ pub enum WarningKind {
     /// A STREAM frame without `raw.length`; the Streams view's x axis is
     /// frame index.
     StreamNoLength,
+    /// A packet whose frames' logged sizes add up to more than its payload;
+    /// the frames past the end are cut.
+    FramesOverflow,
 }
 
 impl WarningKind {
@@ -184,6 +187,9 @@ impl WarningKind {
             Self::StreamNoLength => {
                 "STREAM frame has no raw.length; the Streams view's x axis is frame index"
             }
+            Self::FramesOverflow => {
+                "the packet's frame sizes add up to more than its payload; the frames past the end are cut"
+            }
         }
     }
 
@@ -233,6 +239,7 @@ impl WarningKind {
             }
             Self::H3NoLength => "spec §6.6; main-schema-15 §10",
             Self::StreamNoLength => "spec §6.5; quic-events-14 §8.13.9",
+            Self::FramesOverflow => "quic-events-14 §1.2; main-schema-15 §10",
         }
     }
 }
@@ -343,6 +350,7 @@ mod tests {
             FramesUnattached,
             H3NoLength,
             StreamNoLength,
+            FramesOverflow,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());
