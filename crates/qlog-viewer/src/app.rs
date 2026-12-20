@@ -2758,28 +2758,24 @@ mod tests {
         let mut app = loaded(&ctx, vec![edge("lengths.qlog"), edge("http3.qlog")]);
         app.focus(1);
         app.tab = Tab::Packets;
-        let sel = app.selection.unwrap();
-        // The file's key, which closing the other file does not change.
-        let file_key = app.files[1].key.clone();
-        let range = |direction| -> (f64, f64) {
-            let id = egui::Id::unique((
-                "qlog-viewer wire range",
-                &file_key,
-                sel.trace,
-                sel.group.unwrap(),
-                direction,
-            ))
-            .with("packets");
-            ctx.data(|d| d.get_temp(id))
-                .expect("range Id matches the wire range Id in app.rs")
+        // The axis labels the Packets view drew: the tick values ("0",
+        // "50 B"), which follow from the range shown.
+        let axis = |full: &egui::FullOutput| -> Vec<String> {
+            drawn_texts(full)
+                .into_iter()
+                .map(|(t, _)| t)
+                .filter(|t| t == "0" || t.ends_with(" B"))
+                .collect()
         };
         let show = |app: &mut App, events: Vec<egui::Event>| {
             let key = app.wire_key().unwrap();
             ready_wire(app, &ctx, key);
-            wire_frame(app, &ctx, events);
+            axis(&wire_frame(app, &ctx, events))
         };
         show(&mut app, vec![]);
-        show(&mut app, vec![]);
+        // Sent's one packet ends at 150 bytes; Received's last at 800.
+        let opening = show(&mut app, vec![]);
+        assert_eq!(opening, ["0", "50 B", "100 B", "150 B"]);
         let (rect, _) = app.view_rect.expect("the view is shown");
         let rows = crate::bytes_view::rows(rect);
         let at = egui::pos2(rows.center().x, rows.top() + packets_view::ROW / 2.0);
@@ -2790,7 +2786,6 @@ mod tests {
             source: egui::MouseWheelSource::Wheel,
             modifiers: Default::default(),
         };
-        let opening = range(Direction::Sent);
         for _ in 0..3 {
             show(&mut app, vec![egui::Event::PointerMoved(at), wheel.clone()]);
         }
@@ -2798,38 +2793,32 @@ mod tests {
         for _ in 0..10 {
             show(&mut app, vec![]);
         }
-        let zoomed = range(Direction::Sent);
-        assert!(
-            zoomed.1 - zoomed.0 < (opening.1 - opening.0) * 0.9,
-            "{zoomed:?}"
-        );
+        let zoomed = show(&mut app, vec![]);
+        assert_eq!(zoomed, ["76 B", "77 B"], "the wheel zooms Sent");
         // The other direction opens on its own range, not on this one.
         app.direction = Direction::Received;
         show(&mut app, vec![]);
-        show(&mut app, vec![]);
-        let key = app.wire_key().unwrap();
-        let total = ready_wire(&mut app, &ctx, key).packets.total;
-        assert_eq!(
-            range(Direction::Received),
-            crate::bytes_view::opening(total)
-        );
-        assert_ne!(range(Direction::Received), zoomed);
-        assert_eq!(range(Direction::Sent), zoomed);
+        let received = show(&mut app, vec![]);
+        assert_eq!(received, ["0", "200 B", "400 B", "600 B", "800 B"]);
         // Back: the zoomed range is kept, and so it is when another file
         // closes and this one changes its index.
         app.direction = Direction::Sent;
         show(&mut app, vec![]);
-        assert_eq!(range(Direction::Sent), zoomed);
+        assert_eq!(show(&mut app, vec![]), zoomed, "back on Sent");
         app.close_file(0);
         app.focus(0);
         show(&mut app, vec![]);
-        show(&mut app, vec![]);
-        assert_eq!(range(Direction::Sent), zoomed);
+        assert_eq!(show(&mut app, vec![]), zoomed, "after closing a file");
     }
 
     /// One frame with the detail panel and the central panel in an 800 ×
-    /// 600 window, 0.1 s after the last, then any export.
-    fn wire_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    /// 600 window, 0.1 s after the last, then any export. Returns what the
+    /// frame drew.
+    fn wire_frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -2846,6 +2835,7 @@ mod tests {
             app.finish_export(ui.ctx());
         });
         full.textures_delta.clear();
+        full
     }
 
     /// An app showing `http3.qlog`'s Packetization tab, and a point in its
