@@ -1440,6 +1440,26 @@ mod tests {
     }
 
     #[test]
+    fn wire_events_whose_relative_time_overflows_are_skipped() {
+        // The base is -1e308, so the events at 1e308 are inf after it.
+        let f = file(&[
+            &packet(-1e308, "quic:packet_sent", "1RTT", 0, ""),
+            &packet(0.0, "quic:packet_sent", "1RTT", 1, ""),
+            &packet(1e308, "quic:packet_sent", "1RTT", 2, ""),
+            &ev(
+                1e308,
+                "quic:frames_created",
+                r#"{"frames": [{"frame_type": "ping"}], "packet_numbers": [0]}"#,
+            ),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        assert_eq!(w.packets.len(), 2);
+        assert!(w.packets.iter().all(|p| p.t.is_finite()));
+        assert_eq!(w.warnings.count(WarningKind::RelativeTimeOverflow), 2);
+        assert_eq!(w.warnings.total(), 2);
+    }
+
+    #[test]
     fn frames_are_not_attached_without_a_match() {
         let f = file(&[
             // frames: [] is logged frames: this packet is not a candidate.
