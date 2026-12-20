@@ -1,6 +1,6 @@
 //! The app shell (spec §6.1): files and traces on the left, the selected
-//! view (Events, Congestion or Sequence) in the middle, event detail on the
-//! right, warnings at the bottom.
+//! view (Events, Congestion, Sequence, Multiplexing or Packetization) in the
+//! middle, event detail on the right, warnings at the bottom.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
@@ -10,14 +10,17 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use qlog_core::congestion::{self, CongestionData};
+use qlog_core::packetization::{self, Packetization};
 use qlog_core::sequence::{self, Alignment, Diagram, Side};
+use qlog_core::streams::{self, Multiplex};
 use qlog_core::trace::VantagePointType;
+use qlog_core::wire::{self, Direction};
 use qlog_core::{LoadedFile, Trace, TraceEntry, Warnings};
 
 use crate::event_list::{self, EventList};
 use crate::loader::{Job, Loading};
 use crate::sequence_view::{self, Pick, Read, ViewState};
-use crate::{congestion_view, export};
+use crate::{congestion_view, export, packets_view, streams_view};
 
 enum FileState {
     Loading(Loading),
@@ -59,7 +62,23 @@ enum Tab {
     Events,
     Congestion,
     Sequence,
+    /// Stream multiplexing (spec §6.5).
+    Streams,
+    /// Packetization (spec §6.6).
+    Packets,
 }
+
+/// The data of the Multiplexing and Packetization tabs for one direction of
+/// one (trace, group), derived together from its wire image (spec §6.5,
+/// §6.6), and the wire image's warnings.
+struct WireViews {
+    wire: Warnings,
+    streams: Multiplex,
+    packets: Packetization,
+}
+
+/// What [`WireViews`] are derived for.
+type WireKey = (TraceRef, Direction);
 
 struct FileSlot {
     path: PathBuf,
@@ -162,6 +181,14 @@ pub struct App {
     /// first, then for the whole session. A name a trace does not have draws
     /// nothing there.
     ticks_on: BTreeSet<String>,
+    /// The direction the Multiplexing and Packetization tabs show: sent at
+    /// first, then for the whole session.
+    direction: Direction,
+    /// Their data for the (trace, group) and direction shown, derived when
+    /// first shown. Another key replaces it, dropping its data, or its job
+    /// and so the result. Closing a file changes the file indices, so it
+    /// clears this.
+    wired: Option<(WireKey, Derived<WireViews>)>,
     /// Where a view was drawn this frame, if one was, and its layer.
     view_rect: Option<(egui::Rect, egui::LayerId)>,
     export: Option<Export>,
@@ -207,6 +234,8 @@ impl App {
             tab: Tab::Events,
             seq: SequenceTab::default(),
             ticks_on: BTreeSet::new(),
+            direction: Direction::Sent,
+            wired: None,
             view_rect: None,
             export: None,
             shot: None,
@@ -399,10 +428,18 @@ impl App {
         }
         let (rect, clicked) = congestion_view::show(ui, &data);
         self.view_rect = Some((rect, congestion_view::layer()));
-        if let Some(row) = clicked
-            && let Some(list) = &mut self.list
-        {
+        if let Some(row) = clicked {
+            self.select_picked(row);
+        }
+    }
+
+    /// Selects `row` in the event list for a pick in a view (spec §6.1). The
+    /// detail panel then shows its event, even when it showed that row's raw
+    /// text or a sequence pick of it before.
+    fn select_picked(&mut self, row: u32) {
+        if let Some(list) = &mut self.list {
             list.selected = Some(row);
+            self.shown_row = None;
         }
     }
 
@@ -709,6 +746,127 @@ impl App {
         }
     }
 
+    /// The (trace, group) and direction the Multiplexing and Packetization
+    /// tabs show: `None` when no single group is selected, as they show one
+    /// connection (spec §3.4).
+    fn wire_key(&self) -> Option<WireKey> {
+        let sel = self.selection?;
+        let r = TraceRef {
+            file: sel.file,
+            trace: sel.trace,
+            group: sel.group?,
+        };
+        Some((r, self.direction))
+    }
+
+    /// The data of the Multiplexing and Packetization tabs for `key`,
+    /// started in the background the first time it is asked for (spec
+    /// §5.8).
+    fn wired(&mut self, ctx: &egui::Context, key: WireKey) -> Option<&Derived<WireViews>> {
+        let file = Arc::clone(self.trace_of(key.0)?.0);
+        let shown = &mut self.wired;
+        if shown.as_ref().is_none_or(|(k, _)| *k != key) {
+            let wake = ctx.clone();
+            let (r, direction) = key;
+            let job = Job::spawn(
+                move || derive_wire(&file, r.trace, r.group, direction),
+                "internal error while deriving the streams and packets views",
+                move || wake.request_repaint(),
+            );
+            // As for the congestion view: not polled in this call.
+            return Some(&shown.insert((key, Derived::Running(job))).1);
+        }
+        let (_, entry) = shown.as_mut()?;
+        if let Derived::Running(job) = entry
+            && let Some(result) = job.poll()
+        {
+            *entry = match result {
+                Ok(d) => Derived::Ready(Arc::new(d)),
+                Err(e) => Derived::Failed(e),
+            };
+            // As for the congestion view: the warnings panel has drawn.
+            ctx.request_repaint();
+        }
+        Some(entry)
+    }
+
+    /// The Multiplexing or Packetization tab (spec §6.5, §6.6): the
+    /// direction toggle, then the view of the selected (trace, group) in that
+    /// direction. A pick selects its event in the event list, so the detail
+    /// panel shows its JSON and offers "Show in event list" (spec §6.1).
+    fn wire_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Direction");
+            ui.selectable_value(&mut self.direction, Direction::Sent, "sent");
+            ui.selectable_value(&mut self.direction, Direction::Received, "received");
+        });
+        let Some(key) = self.wire_key() else {
+            ui.label("This view shows one connection: select one group under the trace.");
+            return;
+        };
+        let d = match self.wired(ui.ctx(), key) {
+            None => return,
+            Some(Derived::Running(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Deriving the streams and packets views…");
+                });
+                return;
+            }
+            Some(Derived::Failed(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e.as_str());
+                return;
+            }
+            Some(Derived::Ready(d)) => Arc::clone(d),
+        };
+        let (r, direction) = key;
+        let Some(slot) = self.files.get(r.file) else {
+            return;
+        };
+        let Some((_, t)) = self.trace_of(r) else {
+            return;
+        };
+        let title = format!("{}: {}", trace_title(t, Some(r)), direction.name());
+        // The range shown is kept per (trace, group, direction): the file's
+        // key, not its index, which closing another file changes.
+        let id = egui::Id::unique((
+            "qlog-viewer wire range",
+            &slot.key,
+            r.trace,
+            r.group,
+            direction,
+        ));
+        let hover = !self.export_pending();
+        let (rect, picked, layer) = if self.tab == Tab::Streams {
+            if d.streams.items.is_empty() {
+                let none = format!(
+                    "This group has no STREAM frames in its {} packets.",
+                    direction.name()
+                );
+                ui.label(none);
+                return;
+            }
+            let (rect, picked, _) =
+                streams_view::show(ui, &d.streams, id.with("streams"), &title, hover);
+            (rect, picked, streams_view::layer())
+        } else {
+            if d.packets.packets.is_empty() {
+                ui.label(format!(
+                    "This group has no {} with a length (raw.length or raw.data).",
+                    direction.packet_event()
+                ));
+                return;
+            }
+            let (rect, picked, _) =
+                packets_view::show(ui, &d.packets, id.with("packets"), &title, hover);
+            (rect, picked, packets_view::layer())
+        };
+        self.view_rect = Some((rect, layer));
+        if let Some(row) = picked {
+            self.select_picked(row);
+        }
+    }
+
     /// A pick in the sequence diagram: the JSON of the event and of the
     /// packet's other end in the detail panel (spec §6.4), and the event in
     /// the selected trace selected in the event list.
@@ -853,11 +1011,13 @@ impl App {
         }
     }
 
-    /// Closes file `fi`: the selection and the Sequence tab start over, and
-    /// the tick names turned on stay.
+    /// Closes file `fi`: the selection, the Sequence tab and the data of the
+    /// Multiplexing and Packetization tabs start over; the tick names turned
+    /// on and the direction stay.
     fn close_file(&mut self, fi: usize) {
         self.files.remove(fi);
         self.seq = SequenceTab::default();
+        self.wired = None;
         self.selection = None;
         self.list = None;
         self.detail = Detail::None;
@@ -1022,6 +1182,25 @@ impl App {
                     any |= !d.warnings.is_empty();
                     warning_rows(ui, "clock", &d.warnings);
                 }
+                // Warnings of the wire image and of the Multiplexing and
+                // Packetization views, for the direction they show (spec
+                // §9.2).
+                if let Some(key) = self.wire_key()
+                    && let Some((k, Derived::Ready(d))) = &self.wired
+                    && *k == key
+                {
+                    let scopes = [
+                        ("wire", &d.wire),
+                        ("streams", &d.streams.warnings),
+                        ("packets", &d.packets.warnings),
+                    ];
+                    for (scope, w) in scopes {
+                        any |= !w.is_empty();
+                        if let Some(off) = warning_rows(ui, scope, w) {
+                            open_at = Some((sel.file, off));
+                        }
+                    }
+                }
             }
             if !any {
                 ui.label("None.");
@@ -1092,12 +1271,9 @@ impl App {
             ui.selectable_value(&mut self.tab, Tab::Events, "Events");
             ui.selectable_value(&mut self.tab, Tab::Congestion, "Congestion");
             ui.selectable_value(&mut self.tab, Tab::Sequence, "Sequence");
-            if self.tab != Tab::Events {
-                let name = if self.tab == Tab::Sequence {
-                    "sequence"
-                } else {
-                    "congestion"
-                };
+            ui.selectable_value(&mut self.tab, Tab::Streams, "Multiplexing");
+            ui.selectable_value(&mut self.tab, Tab::Packets, "Packetization");
+            if let Some(name) = export_name(self.tab) {
                 ui.separator();
                 if ui.button("Export PNG…").clicked()
                     && let Some(path) = save_dialog("PNG image", "png", name)
@@ -1118,6 +1294,7 @@ impl App {
         match self.tab {
             Tab::Congestion => return self.congestion_ui(ui),
             Tab::Sequence => return self.sequence_ui(ui),
+            Tab::Streams | Tab::Packets => return self.wire_ui(ui),
             Tab::Events => {}
         }
         let FileState::Loaded(file) = &self.files[sel.file].state else {
@@ -1220,6 +1397,39 @@ fn save_dialog(kind: &str, ext: &str, name: &str) -> Option<PathBuf> {
         .add_filter(kind, &[ext])
         .set_file_name(format!("{name}.{ext}"))
         .save_file()
+}
+
+/// The file name an export of `tab` suggests, without its extension; `None`
+/// for the event list, which has no export.
+fn export_name(tab: Tab) -> Option<&'static str> {
+    match tab {
+        Tab::Events => None,
+        Tab::Congestion => Some("congestion"),
+        Tab::Sequence => Some("sequence"),
+        Tab::Streams => Some("streams"),
+        Tab::Packets => Some("packets"),
+    }
+}
+
+/// The data of the Multiplexing and Packetization tabs for one direction of
+/// group `group` of trace `trace` of `f`, in a background job: the wire
+/// image, then each view's data from it (spec §6.5, §6.6). The wire image
+/// itself is dropped; its warnings are kept.
+fn derive_wire(
+    f: &LoadedFile,
+    trace: usize,
+    group: u32,
+    direction: Direction,
+) -> Result<WireViews, String> {
+    let Some(TraceEntry::Trace(t)) = f.traces.get(trace) else {
+        return Err("not a trace".to_owned());
+    };
+    let w = wire::derive(f, t, group, direction);
+    Ok(WireViews {
+        streams: streams::multiplex(&w, &t.events),
+        packets: packetization::packetize(&w, &t.events),
+        wire: w.warnings,
+    })
 }
 
 /// The names the Ticks menu lists for `d`: every event name of
@@ -2413,5 +2623,262 @@ mod tests {
         assert!(app.export.is_none() && app.shot.is_some());
         app.shot = None;
         assert!(!app.export_pending());
+    }
+
+    /// The data of the Multiplexing and Packetization tabs for `key`, once
+    /// derived.
+    fn ready_wire(app: &mut App, ctx: &egui::Context, key: WireKey) -> Arc<WireViews> {
+        let start = std::time::Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            match app.wired(ctx, key) {
+                Some(Derived::Ready(d)) => return Arc::clone(d),
+                Some(Derived::Failed(e)) => panic!("{e}"),
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    fn edge(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/edge")
+            .join(name)
+    }
+
+    #[test]
+    fn exports_suggest_a_name_per_view() {
+        assert_eq!(export_name(Tab::Events), None);
+        assert_eq!(export_name(Tab::Congestion), Some("congestion"));
+        assert_eq!(export_name(Tab::Sequence), Some("sequence"));
+        assert_eq!(export_name(Tab::Streams), Some("streams"));
+        assert_eq!(export_name(Tab::Packets), Some("packets"));
+    }
+
+    #[test]
+    fn only_the_direction_shown_keeps_its_streams_and_packets_data() {
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![edge("http3.qlog")]);
+        assert_eq!(app.direction, Direction::Sent);
+        let sent = app.wire_key().unwrap();
+        assert!(matches!(app.wired(&ctx, sent), Some(Derived::Running(_))));
+        let d = ready_wire(&mut app, &ctx, sent);
+        // One packet with three STREAM frames, and the h3 row.
+        assert_eq!((d.streams.items.len(), d.packets.packets.len()), (3, 1));
+        assert!(d.packets.has_h3);
+        // Cached: asked again, the same data.
+        assert!(Arc::ptr_eq(&d, &ready_wire(&mut app, &ctx, sent)));
+        // The other direction replaces it.
+        app.direction = Direction::Received;
+        let received = app.wire_key().unwrap();
+        assert_eq!(received, (sent.0, Direction::Received));
+        assert!(matches!(
+            app.wired(&ctx, received),
+            Some(Derived::Running(_))
+        ));
+        let r = ready_wire(&mut app, &ctx, received);
+        assert_eq!(r.streams.total, 550.0);
+        assert!(app.wired.as_ref().is_some_and(|(k, _)| *k == received));
+        // All groups: no single connection, so no key.
+        app.select(Selection {
+            file: 0,
+            trace: 0,
+            group: None,
+        });
+        assert_eq!(app.wire_key(), None);
+        // Closing the file drops the data; the direction stays.
+        app.close_file(0);
+        assert!(app.wired.is_none());
+        assert_eq!(app.direction, Direction::Received);
+    }
+
+    #[test]
+    fn a_new_wire_job_is_running_until_a_later_call() {
+        // As for the sequence view: even when the worker is done before the
+        // call that starts it returns, that call reports it running.
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![edge("lengths.qlog")]);
+        let key = app.wire_key().unwrap();
+        for _ in 0..200 {
+            app.wired = None;
+            assert!(matches!(app.wired(&ctx, key), Some(Derived::Running(_))));
+            ready_wire(&mut app, &ctx, key);
+        }
+    }
+
+    #[test]
+    fn the_wire_warnings_show_under_their_own_scopes() {
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![edge("lengths.qlog")]);
+        let key = app.wire_key().unwrap();
+        let d = ready_wire(&mut app, &ctx, key);
+        // A packet without a length, and a STREAM frame without raw.length.
+        assert!(!d.wire.is_empty() && !d.streams.warnings.is_empty());
+        let warnings = |app: &mut App| {
+            let mut full = ctx.run_ui(Default::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| app.warnings_ui(ui));
+            });
+            full.textures_delta.clear();
+            drawn_texts(&full)
+        };
+        let texts = warnings(&mut app);
+        for scope in ["[wire]", "[streams]"] {
+            assert!(
+                texts.iter().any(|(t, _)| t.starts_with(scope)),
+                "no {scope} in {texts:?}"
+            );
+        }
+        // Not under the other direction, whose data is not derived.
+        app.direction = Direction::Received;
+        let texts = warnings(&mut app);
+        assert!(!texts.iter().any(|(t, _)| t.starts_with("[wire]")));
+    }
+
+    /// One frame with the detail panel and the central panel in an 800 ×
+    /// 600 window, 0.1 s after the last, then any export.
+    fn wire_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            time: Some(ctx.input(|i| i.time) + 0.1),
+            events,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            app.view_rect = None;
+            egui::Panel::right("detail").show(ui, |ui| app.detail_ui(ui));
+            egui::CentralPanel::default().show(ui, |ui| app.central_ui(ui));
+            app.finish_export(ui.ctx());
+        });
+        full.textures_delta.clear();
+    }
+
+    /// An app showing `http3.qlog`'s Packetization tab, and a point in its
+    /// one packet, which spans the opening range but its margin.
+    fn packets_shown(ctx: &egui::Context) -> (App, egui::Pos2) {
+        let mut app = loaded(ctx, vec![edge("http3.qlog")]);
+        app.tab = Tab::Packets;
+        let key = app.wire_key().unwrap();
+        ready_wire(&mut app, ctx, key);
+        wire_frame(&mut app, ctx, vec![]);
+        wire_frame(&mut app, ctx, vec![]);
+        let (rect, layer) = app.view_rect.expect("the view is shown");
+        assert_eq!(layer, packets_view::layer());
+        let rows = crate::bytes_view::rows(rect);
+        let at = egui::pos2(
+            rows.left() + rows.width() * 0.4,
+            rows.top() + packets_view::ROW / 2.0,
+        );
+        (app, at)
+    }
+
+    /// A click at `at`, then a frame to show what it picked.
+    fn wire_click(app: &mut App, ctx: &egui::Context, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let moved = egui::Event::PointerMoved(at);
+        wire_frame(app, ctx, vec![moved.clone()]);
+        wire_frame(app, ctx, vec![moved.clone(), button(true)]);
+        wire_frame(app, ctx, vec![moved, button(false)]);
+        wire_frame(app, ctx, vec![]);
+    }
+
+    #[test]
+    fn a_pick_in_the_packets_view_shows_its_event_and_can_jump_to_it() {
+        let ctx = egui::Context::default();
+        let (mut app, at) = packets_shown(&ctx);
+        wire_click(&mut app, &ctx, at);
+        // The packet_sent is row 5 of the trace: the event list selects it,
+        // and the detail panel shows its JSON.
+        assert_eq!(app.list.as_ref().and_then(|l| l.selected), Some(5));
+        let Detail::Event { row, text } = &app.detail else {
+            panic!("no event shown")
+        };
+        assert_eq!(*row, 5);
+        assert!(text.contains("quic:packet_sent"));
+        assert_eq!(app.list_jump(), Some(5));
+    }
+
+    #[test]
+    fn picking_the_same_bar_again_shows_its_event_again() {
+        let ctx = egui::Context::default();
+        let (mut app, at) = packets_shown(&ctx);
+        wire_click(&mut app, &ctx, at);
+        assert!(matches!(app.detail, Detail::Event { row: 5, .. }));
+        // The detail panel turns to a raw snippet, as a warning link does,
+        // while row 5 stays selected.
+        app.detail = Detail::Raw {
+            offset: 0,
+            text: String::new(),
+        };
+        wire_frame(&mut app, &ctx, vec![]);
+        assert!(matches!(app.detail, Detail::Raw { .. }));
+        // A second click on the same packet shows its event again.
+        wire_click(&mut app, &ctx, at);
+        let Detail::Event { row, .. } = &app.detail else {
+            panic!("no event shown")
+        };
+        assert_eq!(*row, 5);
+    }
+
+    #[test]
+    fn a_pick_of_the_row_already_selected_shows_its_event_again() {
+        // The path every view's pick takes, the congestion view's marker
+        // clicks included.
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![edge("http3.qlog")]);
+        app.select_picked(5);
+        wire_frame(&mut app, &ctx, vec![]);
+        assert!(matches!(app.detail, Detail::Event { row: 5, .. }));
+        for other in [
+            Detail::Raw {
+                offset: 0,
+                text: String::new(),
+            },
+            Detail::Pick {
+                title: "client row 5".to_owned(),
+                text: String::new(),
+                in_list: true,
+            },
+        ] {
+            app.detail = other;
+            wire_frame(&mut app, &ctx, vec![]);
+            assert!(!matches!(app.detail, Detail::Event { .. }));
+            app.select_picked(5);
+            wire_frame(&mut app, &ctx, vec![]);
+            assert!(matches!(app.detail, Detail::Event { row: 5, .. }));
+        }
+    }
+
+    #[test]
+    fn svg_export_writes_the_streams_and_packets_views() {
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![edge("http3.qlog")]);
+        let key = app.wire_key().unwrap();
+        ready_wire(&mut app, &ctx, key);
+        for (tab, text) in [
+            (Tab::Streams, ">frames</tspan>"),
+            (Tab::Packets, ">HTTP/3</tspan>"),
+        ] {
+            let out = std::env::temp_dir().join(format!(
+                "qlog-viewer-{}-{}_export.svg",
+                std::process::id(),
+                export_name(tab).unwrap()
+            ));
+            app.tab = tab;
+            app.export = Some(Export::Svg(out.clone()));
+            wire_frame(&mut app, &ctx, vec![]);
+            wire_frame(&mut app, &ctx, vec![]);
+            assert!(app.export.is_none());
+            let svg = std::fs::read_to_string(&out).unwrap();
+            std::fs::remove_file(&out).unwrap();
+            assert!(svg.contains(text), "{tab:?}: no {text}");
+            assert!(svg.contains(">http3: sent</tspan>"), "{tab:?}: no title");
+        }
     }
 }
