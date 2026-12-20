@@ -194,7 +194,7 @@ impl WarningKind {
                 "STREAM frame has no raw.length; the Streams view's x axis is frame index"
             }
             Self::FramesOverflow => {
-                "the packet's frame sizes add up to more than its payload; the frames past the end are cut"
+                "the packet's frame sizes add up to more than its payload (its whole length when it has no segments); the frames past the end are cut"
             }
         }
     }
@@ -246,7 +246,7 @@ impl WarningKind {
             }
             Self::H3NoLength => "spec §6.6; main-schema-15 §10",
             Self::StreamNoLength => "spec §6.5; quic-events-14 §8.13.9",
-            Self::FramesOverflow => "quic-events-14 §1.2; main-schema-15 §10",
+            Self::FramesOverflow => "main-schema-15 §10; quic-events-14 §1.2",
         }
     }
 }
@@ -374,5 +374,13 @@ mod tests {
                 .contains("multipath-00")
         );
         assert_eq!(WarningKind::RelativeTimeOverflow.rule(), "spec §5.6");
+        assert_eq!(
+            WarningKind::FramesOverflow.rule(),
+            "main-schema-15 §10; quic-events-14 §1.2"
+        );
+        assert_eq!(
+            WarningKind::FramesOverflow.message(),
+            "the packet's frame sizes add up to more than its payload (its whole length when it has no segments); the frames past the end are cut"
+        );
     }
 }
