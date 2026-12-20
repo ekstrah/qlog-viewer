@@ -4,8 +4,9 @@
 //!
 //! A row costs two binary searches to find its visible bars. When they are
 //! more than one per [`COLUMN`] points, it is drawn per column instead, with
-//! a galloping search and a [`Dominant`] query per column (spec §7): O(W log
-//! n) for a view W points wide, whatever the number of bars.
+//! two galloping searches, a binary search and a [`Dominant`] query per
+//! column (spec §7): O(W log n) for a view W points wide, whatever the number
+//! of bars.
 
 use egui::{
     Align2, Color32, Id, LayerId, Pos2, Rangef, Rect, Sense, Shape, Stroke, TextStyle, UiBuilder,
@@ -237,10 +238,10 @@ pub fn count(n: u64, noun: &str) -> String {
     format!("{n} {noun}{s}")
 }
 
-/// What one row of bars draws in `f`, in `band`. `items` are in x order:
-/// `span` gives each one's start and end, and both must rise with the index,
-/// as they do for bars that do not overlap. `dominant` is over the same
-/// items, weighted by width.
+/// What one row of bars draws in `f`, in `band`. `items` are in x order and
+/// do not overlap: `span` gives each one's start and end, and each ends at or
+/// before the next one starts. `dominant` is over the same items, weighted
+/// by width.
 ///
 /// - When the bars in view are at most one per [`COLUMN`] points, each one:
 ///   its rect (see [`bar_rect`]), its index, and None. A bar in view reaches
@@ -248,7 +249,9 @@ pub fn count(n: u64, noun: &str) -> String {
 /// - Otherwise each column of [`COLUMN`] points that has bars: its rect, the
 ///   index of the bar at its middle value (or the nearest bar of the column),
 ///   and the [`Column`]: its values, its bar count and their dominant key
-///   (spec §7).
+///   (spec §7). A column costs two galloping searches, one from the last bar
+///   of the column before it, a binary search among its own bars and a
+///   [`Dominant`] query.
 pub fn row<T, K: Copy + Eq>(
     f: &Frame,
     band: Rangef,
@@ -273,29 +276,36 @@ pub fn row<T, K: Copy + Eq>(
             .collect();
     }
     let mut out = Vec::with_capacity(columns);
+    let edge = |c: usize| (f.rect.left() + c as f32 * COLUMN).min(f.rect.right());
     let mut from = a;
     for c in 0..columns {
-        let x0 = f.rect.left() + c as f32 * COLUMN;
-        let x1 = (x0 + COLUMN).min(f.rect.right());
+        let (x0, x1) = (edge(c), edge(c + 1));
         let (v0, v1) = (f.value(x0), f.value(x1).min(f.hi));
         let start = gallop(items, from, |t| {
             let (s, e) = span(t);
             e <= v0 && s < v0
         });
         let end = gallop(items, start, |t| span(t).0 < v1);
-        from = start;
+        // The bars before the last one that starts in this column end
+        // where it starts, at the latest: none of them reaches the next
+        // column.
+        from = end.saturating_sub(1).max(start);
         let Some(key) = dominant.query(start..end) else {
             continue;
         };
         let middle = v0 + (v1 - v0) / 2.0;
-        let mid = gallop(items, start, |t| span(t).1 <= middle).clamp(start, end - 1);
+        let mid = start + items[start..end].partition_point(|t| span(t).1 <= middle);
         let column = Column {
             v0,
             v1,
             count: end - start,
             key,
         };
-        out.push((Rect::from_x_y_ranges(x0..=x1, band), mid, Some(column)));
+        out.push((
+            Rect::from_x_y_ranges(x0..=x1, band),
+            mid.min(end - 1),
+            Some(column),
+        ));
     }
     out
 }
@@ -561,6 +571,60 @@ mod tests {
         let cols = row(&f, Rangef::new(0.0, 10.0), &gappy, |b| *b, &dom);
         let xs: Vec<f32> = cols.iter().map(|c| c.0.left()).collect();
         assert_eq!(xs, [0.0, 18.0]);
+    }
+
+    #[test]
+    fn a_dense_row_finds_the_bars_of_each_column_as_a_scan_does() {
+        // 5,000 bars of 0 to 6 bytes, some after a gap, with keys 0 to 3,
+        // from a fixed 64-bit LCG.
+        let mut state = 7u64;
+        let mut next = |m: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % m
+        };
+        let mut x = 0.0;
+        let mut bars = Vec::new();
+        let mut keys = Vec::new();
+        for _ in 0..5000 {
+            x += if next(4) == 0 { next(20) as f64 } else { 0.0 };
+            let w = next(7);
+            bars.push((x, x + w as f64));
+            keys.push((next(4) as u8, w));
+            x += w as f64;
+        }
+        let dom = Dominant::new(keys);
+        let band = Rangef::new(0.0, 10.0);
+        for (lo, hi) in [(0.0, x), (1000.0, 9000.0), (3.5, 2503.5)] {
+            let f = frame(lo, hi);
+            let cols = row(&f, band, &bars, |b| *b, &dom);
+            let mut got = cols.iter();
+            for c in 0..150 {
+                let (x0, x1) = (100.0 + 2.0 * c as f32, 102.0 + 2.0 * c as f32);
+                let (v0, v1) = (f.value(x0), f.value(x1).min(hi));
+                // Every bar that reaches into the column, by a scan.
+                let mut inside = (0..bars.len())
+                    .filter(|&i| (bars[i].1 > v0 || bars[i].0 >= v0) && bars[i].0 < v1);
+                let Some(first) = inside.next() else {
+                    continue;
+                };
+                let end = inside.next_back().map_or(first + 1, |i| i + 1);
+                let middle = v0 + (v1 - v0) / 2.0;
+                let mid = (first..end)
+                    .find(|&i| bars[i].1 > middle)
+                    .unwrap_or(end - 1);
+                let column = dom.query(first..end).map(|key| Column {
+                    v0,
+                    v1,
+                    count: end - first,
+                    key,
+                });
+                let want = (Rect::from_x_y_ranges(x0..=x1, band), mid, column);
+                assert_eq!(got.next(), Some(&want), "{lo}..{hi}, column {c}");
+            }
+            assert_eq!(got.next(), None);
+        }
     }
 
     #[test]

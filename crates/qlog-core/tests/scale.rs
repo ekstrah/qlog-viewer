@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use qlog_core::filter::{EventFilter, filter_rows};
 use qlog_core::lod::Series;
+use qlog_core::synth::Mix;
 use qlog_core::{Format, TraceEntry};
 
 #[test]
@@ -30,7 +31,7 @@ fn one_gigabyte_loads_within_targets() {
         // run never leaves a partial file that later runs would reuse.
         let partial = path.with_extension("partial");
         let mut w = BufWriter::new(File::create(&partial).unwrap());
-        qlog_core::synth::write(&mut w, Format::JsonSeq, mb * 1_000_000).unwrap();
+        qlog_core::synth::write(&mut w, Format::JsonSeq, mb * 1_000_000, Mix::Congestion).unwrap();
         drop(w);
         std::fs::rename(&partial, &path).unwrap();
     }

@@ -5,6 +5,10 @@
 //! A frame lays out the strip as one row of [`crate::bytes_view`] and only
 //! the waterfall rows in view, so it costs O(W log n + H / [`ROW`]) for a
 //! view W by H points, whatever the number of frames and streams.
+//!
+//! On the development Mac, in release, a hovered frame over 10M STREAM frames
+//! of 1M streams takes about 1.5 ms zoomed out and under 0.1 ms zoomed in
+//! (`a_frame_of_10m_stream_frames_stays_within_budget`).
 
 use egui::containers::scroll_area::{ScrollBarVisibility, ScrollSource};
 use egui::{Id, LayerId, Order, Rangef, Rect, ScrollArea, Shape, UiBuilder, pos2};
@@ -939,5 +943,104 @@ mod tests {
         let (lo, hi) = range(&ctx).unwrap();
         assert!(hi - lo < (hi0 - lo0) * 0.9, "{lo} {hi}");
         assert_eq!(row(&ctx), before);
+    }
+
+    /// Spec §7: a frame over 10M STREAM frames of 1M streams stays under
+    /// 16 ms, zoomed out (columns) and zoomed in (one bar per frame), with
+    /// the pointer on the strip or on a waterfall row. Run by hand, in
+    /// release:
+    ///
+    /// cargo test --release -p qlog-viewer streams_view::tests::a_frame -- --ignored --nocapture
+    #[test]
+    #[ignore = "large; run by hand before closing a milestone"]
+    fn a_frame_of_10m_stream_frames_stays_within_budget() {
+        const N: u32 = 10_000_000;
+        const STREAMS: u32 = 1_000_000;
+        // Frame i: 1000 bytes of stream 4 (i mod 1M), in rounds of 1M
+        // frames; round 9 sends round 8's bytes again.
+        let start = std::time::Instant::now();
+        let items: Vec<StreamItem> = (0..N)
+            .map(|i| {
+                let round = i / STREAMS;
+                StreamItem {
+                    x: f64::from(i) * 1000.0,
+                    end: f64::from(i + 1) * 1000.0,
+                    stream: i % STREAMS,
+                    offset: u64::from(round.min(8)) * 1000,
+                    length: Some(1000),
+                    retransmission: round == 9,
+                    row: i,
+                    packet_number: Some(u64::from(i)),
+                    t: f64::from(i) * 0.001,
+                }
+            })
+            .collect();
+        let rows = (0..STREAMS)
+            .map(|s| StreamRow {
+                stream_id: 4 * u64::from(s),
+                first: f64::from(s) * 1000.0,
+                last: f64::from(9 * STREAMS + s + 1) * 1000.0,
+                frames: 10,
+                bytes: 10_000,
+                retransmitted: 1000,
+            })
+            .collect();
+        let m = Multiplex {
+            dominant: Dominant::new(items.iter().map(|i| (i.stream, 1000))),
+            items,
+            rows,
+            total: f64::from(N) * 1000.0,
+            ..Default::default()
+        };
+        let build = start.elapsed();
+        let big = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 1400.0));
+        let at = |lo: f64, hi: f64| Frame {
+            rect: big,
+            ..frame(lo, hi)
+        };
+        // Inside a column or bar, off its edges.
+        let strip = pos2(601.0, STRIP / 2.0);
+        let row = pos2(601.0, STRIP + GAP + 2.5 * ROW);
+        let half = 500_000.0 * ROW;
+        let cases = [
+            // The whole strip: 600 columns of 16,667 frames.
+            (at(0.0, m.total), 0.0, strip),
+            // 10 frames of round 9, half way down the waterfall.
+            (at(9.5e9, 9.5e9 + 1e4), half, strip),
+            (at(9.5e9, 9.5e9 + 1e4), half, row),
+        ];
+        let mut out = Vec::new();
+        for (f, scroll, pointer) in &cases {
+            let start = std::time::Instant::now();
+            let l = layout(&m, f, *scroll);
+            let text = nearest(&l.hits, *pointer).map(|item| readout(&m, item));
+            out.push((l.shapes.len(), text, start.elapsed()));
+        }
+        println!(
+            "{N} STREAM frames of {STREAMS} streams: built in {build:?}; frames in {:?}, {:?} and {:?} -> {}, {} and {} shapes",
+            out[0].2, out[1].2, out[2].2, out[0].0, out[1].0, out[2].0
+        );
+        let texts: Vec<Option<&str>> = out.iter().map(|o| o.1.as_deref()).collect();
+        assert_eq!(
+            texts,
+            [
+                // Column 300, 5,000,000,000 to 5,016,666,667 bytes: the
+                // column, whose streams have a frame each, so the vote names
+                // some stream of it, then frame 5,008,333 at its middle.
+                Some(
+                    "column bytes 5000000000 – 5016666667, 16667 frames, mostly stream 66664\nstream 33332\noffset 5000, length 1000\npacket 5008333 at 5008.333 ms"
+                ),
+                Some(
+                    "stream 2000020\noffset 8000, length 1000\nretransmission\npacket 9500005 at 9500.005 ms"
+                ),
+                // Row 500,002, the third under the top of the waterfall.
+                Some(
+                    "stream 2000008\nstrip bytes 500002000 – 9500003000\nframes: 10, bytes: 10000, retransmitted: 1000"
+                ),
+            ]
+        );
+        for (_, _, t) in &out {
+            assert!(t.as_secs_f64() < 0.016, "a frame took {t:?}");
+        }
     }
 }

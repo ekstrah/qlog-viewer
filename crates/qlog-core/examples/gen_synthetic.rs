@@ -1,6 +1,9 @@
 //! Writes a synthetic, schema-valid qlog file (spec §10.4).
 //!
-//! Usage: gen_synthetic <out-path> <size-in-MB> [json|seq]
+//! Usage: gen_synthetic <out-path> <size-in-MB> [json|seq] [streams]
+//!
+//! `streams` writes STREAM frames over 100 streams and the HTTP/3 frames on
+//! them, for the Streams and Packets views (`synth::Mix::Streams`).
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -9,6 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use qlog_core::Format;
+use qlog_core::synth::Mix;
 
 fn main() -> ExitCode {
     // The path stays an OsString: non-UTF-8 names work (spec §3.5).
@@ -19,7 +23,7 @@ fn main() -> ExitCode {
             .and_then(|s| s.to_str())
             .and_then(|s| s.parse::<u64>().ok()),
     ) else {
-        eprintln!("usage: gen_synthetic <out-path> <size-in-MB> [json|seq]");
+        eprintln!("usage: gen_synthetic <out-path> <size-in-MB> [json|seq] [streams]");
         return ExitCode::FAILURE;
     };
     let format_arg = args.get(2).map(|s| s.to_string_lossy());
@@ -31,10 +35,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let mix_arg = args.get(3).map(|s| s.to_string_lossy());
+    let mix = match mix_arg.as_deref() {
+        None => Mix::Congestion,
+        Some("streams") => Mix::Streams,
+        Some(other) => {
+            eprintln!("unknown mix {other:?}: use streams");
+            return ExitCode::FAILURE;
+        }
+    };
     let shown = path.display();
     let result = File::create(&path).and_then(|f| {
         let mut w = BufWriter::new(f);
-        qlog_core::synth::write(&mut w, format, mb * 1_000_000)
+        qlog_core::synth::write(&mut w, format, mb * 1_000_000, mix)
     });
     match result {
         Ok(n) => {

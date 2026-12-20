@@ -5,6 +5,11 @@
 //!
 //! Each row is one row of [`crate::bytes_view`], so a frame costs O(W log n)
 //! for a view W points wide, whatever the number of packets and frames.
+//!
+//! On the development Mac, in release, a hovered frame over 10M packets of 3
+//! frames each and 10M HTTP/3 frames takes about 5 ms zoomed out while its
+//! bars are not in the cache, about 1 ms once they are, and under 0.1 ms
+//! zoomed in (`a_frame_of_10m_packets_stays_within_budget`).
 
 use egui::{Color32, Id, LayerId, Order, Rangef, Rect, Shape, Stroke, pos2};
 use qlog_core::packetization::{FrameBar, FrameKind, H3Bar, PacketBar, Packetization};
@@ -855,5 +860,149 @@ mod tests {
         let ((_, down, _), _) = frame_at(vec![moved.clone(), button(true)]);
         let ((_, up, _), _) = frame_at(vec![moved, button(false)]);
         assert_eq!(down.or(up), Some(3));
+    }
+
+    /// Spec §7: a frame over 10M packets of 3 frames each, and an HTTP/3
+    /// frame on each packet's STREAM data, stays under 16 ms, zoomed out
+    /// (columns) and zoomed in (one bar per item), with the pointer on each
+    /// row. Run by hand, in release:
+    ///
+    /// cargo test --release -p qlog-viewer packets_view::tests::a_frame -- --ignored --nocapture
+    #[test]
+    #[ignore = "large; run by hand before closing a milestone"]
+    fn a_frame_of_10m_packets_stays_within_budget() {
+        const N: u32 = 10_000_000;
+        const STREAMS: u32 = 1_000_000;
+        const LENGTH: u64 = 1252;
+        // Packet i: 1-RTT, 20 bytes of header, 1216 of payload and the tag.
+        // Its payload: an ACK of 16 bytes, 1150 bytes of stream 4 (i mod 1M)
+        // and 50 bytes of PADDING. An HTTP/3 frame covers the stream data:
+        // HEADERS on a stream's first packet, DATA on the others.
+        let start = std::time::Instant::now();
+        let x = |i: u32| f64::from(i) * LENGTH as f64;
+        let packets: Vec<PacketBar> = (0..N)
+            .map(|i| PacketBar {
+                x: x(i),
+                end: x(i + 1),
+                length: LENGTH,
+                split: Some(SplitBar {
+                    sizes: Split {
+                        head: 20,
+                        payload: 1216,
+                        prefix_missing: false,
+                    },
+                    payload: x(i) + 20.0,
+                    tag: x(i) + 1236.0,
+                }),
+                packet_type: PacketType::OneRtt,
+                number: Some(u64::from(i)),
+                row: i,
+            })
+            .collect();
+        let frames: Vec<FrameBar> = (0..N)
+            .flat_map(|i| {
+                let bar = |at: f64, width, kind| FrameBar {
+                    x: x(i) + at,
+                    end: x(i) + at + width as f64,
+                    width,
+                    kind,
+                    packet: i,
+                    row: i,
+                };
+                [
+                    bar(20.0, 16, FrameKind::Frame(FrameType::Ack)),
+                    bar(36.0, 1150, FrameKind::Stream(4 * u64::from(i % STREAMS))),
+                    bar(1186.0, 50, FrameKind::Frame(FrameType::Padding)),
+                ]
+            })
+            .collect();
+        let h3: Vec<H3Bar> = (0..N)
+            .map(|i| H3Bar {
+                x: x(i) + 36.0,
+                end: x(i) + 1186.0,
+                width: 1150,
+                frame_type: if i < STREAMS {
+                    H3FrameType::Headers
+                } else {
+                    H3FrameType::Data
+                },
+                stream_id: 4 * u64::from(i % STREAMS),
+                row: N + i,
+            })
+            .collect();
+        let p = Packetization {
+            packet_dominant: Dominant::new(packets.iter().map(|b| (b.packet_type, b.length))),
+            frame_dominant: Dominant::new(frames.iter().map(|b| (b.kind, b.width))),
+            h3_dominant: Dominant::new(h3.iter().map(|b| (b.frame_type, b.width))),
+            packets,
+            frames,
+            h3,
+            has_h3: true,
+            total: x(N),
+            ..Default::default()
+        };
+        let build = start.elapsed();
+        let big = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 1400.0));
+        let at = |lo: f64, hi: f64| Frame {
+            rect: big,
+            ..frame(lo, hi)
+        };
+        // Inside a column or bar, off its edges, in each row's middle.
+        let on = |n: f32| pos2(601.0, n * (ROW + GAP) + ROW / 2.0);
+        let zoomed = at(x(4_000_000), x(4_000_010));
+        let cases = [
+            // The whole trace: 600 columns of 16,667 packets.
+            (at(0.0, p.total), on(0.0)),
+            (at(0.0, p.total), on(1.0)),
+            (at(0.0, p.total), on(2.0)),
+            // 10 packets.
+            (zoomed, on(0.0)),
+            (zoomed, on(1.0)),
+            (zoomed, on(2.0)),
+        ];
+        let mut out = Vec::new();
+        for (f, pointer) in &cases {
+            let start = std::time::Instant::now();
+            let l = layout(&p, f);
+            let text = nearest(&l.hits, *pointer).map(|item| readout(&p, item));
+            out.push((l.shapes.len(), text, start.elapsed()));
+        }
+        let times: Vec<_> = out.iter().map(|o| o.2).collect();
+        let shapes: Vec<_> = out.iter().map(|o| o.0).collect();
+        println!(
+            "{N} packets, {} frames, {} HTTP/3 frames: built in {build:?}; frames in {times:?} -> {shapes:?} shapes",
+            p.frames.len(),
+            p.h3.len()
+        );
+        let texts: Vec<Option<&str>> = out.iter().map(|o| o.1.as_deref()).collect();
+        assert_eq!(
+            texts,
+            [
+                // Column 300, 6,260,000,000 to 6,280,866,667 bytes: the
+                // column, then packet 5,008,333 at its middle, and in it,
+                // its STREAM data and the HTTP/3 DATA frame on it. The
+                // frames of one stream are a third of the frames row's bars
+                // in a column, so the vote there names some stream of it.
+                Some(
+                    "column [6260000000, 6280866667), 16667 packets, mostly 1RTT\n1RTT 5008333\n[6270432916, 6270434168) 1252 bytes\nheader [6270432916, 6270432936) 20 bytes\npayload [6270432936, 6270434152) 1216 bytes\nAEAD tag [6270434152, 6270434168) 16 bytes"
+                ),
+                Some(
+                    "column [6260000000, 6280866667), 50000 frames, mostly stream 54012\nstream data of stream 33332\n[6270432952, 6270434102) 1150 bytes\nin 1RTT 5008333"
+                ),
+                Some(
+                    "column [6260000000, 6280866667), 16667 HTTP/3 frames, mostly data\nHTTP/3 data on stream 33332\n[6270432952, 6270434102) 1150 bytes"
+                ),
+                // 10.4 bytes into packet 4,000,005, in its header: the
+                // packet, and the ACK and the DATA frame nearest.
+                Some(
+                    "1RTT 4000005\n[5008006260, 5008007512) 1252 bytes\nheader [5008006260, 5008006280) 20 bytes\npayload [5008006280, 5008007496) 1216 bytes\nAEAD tag [5008007496, 5008007512) 16 bytes"
+                ),
+                Some("ack\n[5008006280, 5008006296) 16 bytes\nin 1RTT 4000005"),
+                Some("HTTP/3 data on stream 20\n[5008006296, 5008007446) 1150 bytes"),
+            ]
+        );
+        for t in &times {
+            assert!(t.as_secs_f64() < 0.016, "a frame took {t:?}");
+        }
     }
 }
