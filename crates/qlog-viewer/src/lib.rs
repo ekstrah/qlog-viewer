@@ -7,5 +7,6 @@ pub mod congestion_view;
 pub mod event_list;
 pub mod export;
 pub mod loader;
+pub mod packets_view;
 pub mod sequence_view;
 pub mod streams_view;
