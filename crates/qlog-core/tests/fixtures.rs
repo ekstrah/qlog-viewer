@@ -786,7 +786,7 @@ fn edge_lengths() {
         ]
     );
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
-    // Initial 1182 + 1216 = 2398 of 3822 bytes; CRYPTO 2200 of 3722.
+    // Initial 1182 + 1216 = 2398 of 3822 bytes; CRYPTO 2200 of 3774 (1100+50+12+20+1100+116+1000+190+62+1+99+3+21).
     assert_eq!(p.packet_dominant.query(0..6), Some(PacketType::Initial));
     assert_eq!(
         p.frame_dominant.query(0..13),
