@@ -163,6 +163,23 @@ mod tests {
     }
 
     #[test]
+    fn a_streams_offsets_continue_into_its_next_run() {
+        // Stream 0's second run starts at packet STREAMS * RUN, which is
+        // event 3 times that: its offset goes on from the first run's
+        // RUN packets, and its HTTP/3 frame two events later is on stream 0.
+        let mut buf = String::new();
+        event(&mut buf, 3 * STREAMS * RUN, Mix::Streams);
+        assert!(
+            buf.contains(&format!(r#""stream_id":0,"offset":{}"#, RUN * 1200)),
+            "{buf}"
+        );
+        buf.clear();
+        event(&mut buf, 3 * STREAMS * RUN + 2, Mix::Streams);
+        assert!(buf.contains("http3:frame_created"), "{buf}");
+        assert!(buf.contains(r#""stream_id":0,"#), "{buf}");
+    }
+
+    #[test]
     fn a_streams_file_sends_runs_of_100_packets_per_stream_with_http3_data() {
         let mut out = Vec::new();
         let n = write(&mut out, Format::JsonSeq, 300_000, Mix::Streams).unwrap();
