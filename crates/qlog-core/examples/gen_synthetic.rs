@@ -44,10 +44,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let Some(bytes) = mb.checked_mul(1_000_000) else {
+        eprintln!(
+            "size {mb} MB overflows: use at most {} MB",
+            u64::MAX / 1_000_000
+        );
+        return ExitCode::FAILURE;
+    };
     let shown = path.display();
     let result = File::create(&path).and_then(|f| {
         let mut w = BufWriter::new(f);
-        qlog_core::synth::write(&mut w, format, mb * 1_000_000, mix)
+        qlog_core::synth::write(&mut w, format, bytes, mix)
     });
     match result {
         Ok(n) => {
