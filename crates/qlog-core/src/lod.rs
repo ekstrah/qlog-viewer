@@ -1,5 +1,8 @@
 //! Level of detail for time series and markers (spec §7): a min/max pyramid
-//! per series, so drawing cost follows screen pixels, not trace size.
+//! per series, so drawing cost follows screen pixels, not trace size; and a
+//! majority-vote pyramid for the dominant key per pixel column.
+
+use std::ops::Range;
 
 /// A series of points sorted by x, each from one event row, with its pyramid.
 ///
@@ -124,8 +127,94 @@ fn blocks(i0: usize, i1: usize, k: usize) -> usize {
     i1.div_ceil(1 << k) - (i0 >> k)
 }
 
+/// The dominant key of any range of items (spec §7: "the dominant stream or
+/// frame type per pixel column"): a pyramid of weighted majority votes.
+///
+/// Level `j` holds, for each block of `2^j` items, the (key, weight) that
+/// wins the Boyer–Moore vote over the block: equal keys add their weights,
+/// and different keys cancel, the heavier keeping the difference. Votes
+/// merge, so a query merges the O(log n) blocks that cover its range. The
+/// winner is the key that holds more than half of the range's weight
+/// whenever one does, and otherwise some key of the range. The levels hold
+/// about 2× the items.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dominant<K> {
+    /// `levels[0]` is the items themselves.
+    levels: Vec<Vec<(K, u64)>>,
+}
+
+impl<K> Default for Dominant<K> {
+    fn default() -> Self {
+        Dominant { levels: Vec::new() }
+    }
+}
+
+impl<K: Copy + Eq> Dominant<K> {
+    /// Builds the pyramid over `items`: (key, weight) in item order.
+    pub fn new(items: impl IntoIterator<Item = (K, u64)>) -> Dominant<K> {
+        let mut levels = vec![items.into_iter().collect::<Vec<_>>()];
+        while let Some(last) = levels.last().filter(|l| l.len() > 1) {
+            let next = last
+                .chunks(2)
+                .map(|c| match *c {
+                    [a, b] => vote(a, b),
+                    [a] => a,
+                    _ => unreachable!("chunks(2) yields one or two blocks"),
+                })
+                .collect();
+            levels.push(next);
+        }
+        Dominant { levels }
+    }
+
+    pub fn len(&self) -> usize {
+        self.levels.first().map_or(0, Vec::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The dominant key of the items in `range` (cut at the end), or None
+    /// when it holds none.
+    pub fn query(&self, range: Range<usize>) -> Option<K> {
+        let (mut lo, mut hi) = (range.start, range.end.min(self.len()));
+        let mut won: Option<(K, u64)> = None;
+        let mut take = |b: (K, u64)| won = Some(won.map_or(b, |a| vote(a, b)));
+        for level in &self.levels {
+            if lo >= hi {
+                break;
+            }
+            if lo % 2 == 1 {
+                take(level[lo]);
+                lo += 1;
+            }
+            if hi % 2 == 1 && lo < hi {
+                take(level[hi - 1]);
+                hi -= 1;
+            }
+            lo /= 2;
+            hi /= 2;
+        }
+        won.map(|(k, _)| k)
+    }
+}
+
+/// One step of the weighted Boyer–Moore vote.
+fn vote<K: Eq>(a: (K, u64), b: (K, u64)) -> (K, u64) {
+    if a.0 == b.0 {
+        (a.0, a.1.saturating_add(b.1))
+    } else if a.1 >= b.1 {
+        (a.0, a.1 - b.1)
+    } else {
+        (b.0, b.1 - a.1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
 
     /// A deterministic pseudo-random series (a 64-bit LCG), x strictly rising.
@@ -231,5 +320,110 @@ mod tests {
             assert_eq!(s.y_range(), Some([min, max]), "n={n}");
         }
         assert_eq!(Series::default().y_range(), None);
+    }
+
+    /// The key holding more than half of the weight of `items[range]`, by
+    /// counting.
+    fn brute_majority(items: &[(u32, u64)], range: Range<usize>) -> Option<u32> {
+        let slice = &items[range];
+        let total: u64 = slice.iter().map(|&(_, w)| w).sum();
+        slice.iter().map(|&(k, _)| k).find(|&k| {
+            let w: u64 = slice
+                .iter()
+                .filter(|&&(j, _)| j == k)
+                .map(|&(_, w)| w)
+                .sum();
+            2 * w > total
+        })
+    }
+
+    #[test]
+    fn a_majority_is_found_across_block_boundaries() {
+        let ones = |keys: &[u32]| keys.iter().map(|&k| (k, 1)).collect::<Vec<_>>();
+        let d = Dominant::new(ones(&[1, 2, 2, 2, 3, 2, 1, 2]));
+        // 2 holds 4 of the 6 items in 1..7, which no aligned block covers.
+        assert_eq!(d.query(1..7), Some(2));
+        assert_eq!(d.query(3..6), Some(2));
+        assert_eq!(d.query(0..8), Some(2));
+        // By weight, not by count: 1 holds 10 of 14.
+        let d = Dominant::new(vec![(1, 10), (2, 1), (2, 1), (3, 1), (2, 1)]);
+        assert_eq!(d.query(0..5), Some(1));
+        assert_eq!(d.query(1..5), Some(2));
+    }
+
+    #[test]
+    fn without_a_majority_some_key_of_the_range_is_returned() {
+        let d = Dominant::new(vec![(7, 1), (8, 1), (9, 1), (8, 0), (5, 3)]);
+        let k = d.query(0..3).unwrap();
+        assert!([7, 8, 9].contains(&k), "{k}");
+        // Zero weights still name a key of the range.
+        let d = Dominant::new(vec![(4, 0), (6, 0)]);
+        assert!(matches!(d.query(0..2), Some(4 | 6)));
+    }
+
+    #[test]
+    fn empty_ranges_and_single_items() {
+        let d = Dominant::new(vec![(3, 5)]);
+        assert_eq!(d.query(0..1), Some(3));
+        assert_eq!(d.query(0..0), None);
+        assert_eq!(d.query(1..1), None);
+        // A range past the end is cut at the end.
+        assert_eq!(d.query(0..10), Some(3));
+        assert_eq!(d.query(5..10), None);
+        let empty: Dominant<u32> = Dominant::new(vec![]);
+        assert_eq!(empty.query(0..1), None);
+        assert!(empty.is_empty());
+        let d = Dominant::new(vec![(1, 1), (2, 1), (3, 1)]);
+        assert_eq!(d.query(Range { start: 2, end: 1 }), None);
+        assert_eq!(d.len(), 3);
+    }
+
+    #[test]
+    fn the_vote_matches_a_brute_force_majority() {
+        // A deterministic 64-bit LCG.
+        let mut s: u64 = 42;
+        let mut next = |m: u64| {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 33) % m
+        };
+        for n in [1, 2, 3, 7, 64, 100, 1000] {
+            for keys in [2, 3, 10] {
+                // Skewed: key 0 is drawn half the time.
+                let items: Vec<(u32, u64)> = (0..n)
+                    .map(|_| {
+                        let k = if next(2) == 0 { 0 } else { next(keys) as u32 };
+                        (k, next(1500))
+                    })
+                    .collect();
+                let d = Dominant::new(items.clone());
+                for _ in 0..200 {
+                    let a = next(n as u64) as usize;
+                    let b = next(n as u64 + 1) as usize;
+                    let range = a.min(b)..a.max(b);
+                    let got = d.query(range.clone());
+                    if range.is_empty() {
+                        assert_eq!(got, None);
+                        continue;
+                    }
+                    match brute_majority(&items, range.clone()) {
+                        Some(k) => assert_eq!(got, Some(k), "n={n} {range:?}"),
+                        None => {
+                            let k = got.unwrap();
+                            assert!(items[range].iter().any(|&(j, _)| j == k));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dominant_pyramid_is_about_twice_the_items() {
+        let d = Dominant::new((0..1u32 << 16).map(|i| (i % 3, 1)));
+        let entries: usize = d.levels.iter().map(Vec::len).sum();
+        // n + n/2 + ... + 1 = 2n - 1.
+        assert_eq!(entries, (1 << 17) - 1);
     }
 }
