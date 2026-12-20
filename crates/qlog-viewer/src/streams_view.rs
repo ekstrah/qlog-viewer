@@ -227,11 +227,23 @@ pub fn show(
         let area = waterfall(f);
         let height = m.rows.len() as f32 * ROW;
         let scroll = if area.height() > 0.0 {
+            // The bar fades out over animation_time; an export is written in
+            // the frame after it is asked for, so hide the bar at once.
+            let animation_time = ui.ctx().global_style().animation_time;
+            if !hover {
+                ui.ctx().global_style_mut(|s| s.animation_time = 0.0);
+            }
             let rows = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
                 ScrollArea::vertical()
                     .id_salt(id.with("waterfall"))
                     .scroll_source(ScrollSource::SCROLL_BAR)
-                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                    // Not in an export (`hover` is false while one is
+                    // pending); the scroll offset is kept.
+                    .scroll_bar_visibility(if hover {
+                        ScrollBarVisibility::AlwaysVisible
+                    } else {
+                        ScrollBarVisibility::AlwaysHidden
+                    })
                     .auto_shrink(false)
                     .show_viewport(ui, |ui, viewport| {
                         ui.set_min_height(height);
@@ -239,6 +251,10 @@ pub fn show(
                     })
                     .inner
             });
+            if !hover {
+                ui.ctx()
+                    .global_style_mut(|s| s.animation_time = animation_time);
+            }
             rows.inner
         } else {
             0.0
@@ -906,6 +922,54 @@ mod tests {
         assert!(!later.starts_with("stream 0\n"), "{later}");
         // Dragging the bar is not a box zoom.
         assert_eq!(range(&ctx), Some(opening(m.total)));
+    }
+
+    /// The tall, narrow rects in the strip along the waterfall's right edge:
+    /// the scroll bar's track and handle.
+    fn scroll_bar_shapes(out: &egui::FullOutput, wf: Rect) -> usize {
+        fn walk(s: &egui::Shape, wf: Rect, n: &mut usize) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, wf, n)),
+                egui::Shape::Rect(r) => {
+                    let strip = wf.right() - 20.0;
+                    if r.rect.left() >= strip
+                        && r.rect.width() < 20.0
+                        && r.rect.height() > 2.0 * ROW
+                    {
+                        *n += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut n = 0;
+        out.shapes.iter().for_each(|c| walk(&c.shape, wf, &mut n));
+        n
+    }
+
+    #[test]
+    fn the_scroll_bar_is_drawn_unless_an_export_is_pending() {
+        let frames: Vec<(u64, u64, Option<u64>)> = (0..100).map(|i| (4 * i, 0, Some(10))).collect();
+        let m = multiplex(&frames);
+        let (ctx, f) = opened(&m);
+        let wf = waterfall(&f);
+        let mut bars = Vec::new();
+        for hover in [true, false] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show(ui, &m, id(), "client · sent", hover);
+                });
+            });
+            out.textures_delta.clear();
+            bars.push(scroll_bar_shapes(&out, wf));
+        }
+        assert!(bars[0] > 0, "no scroll bar with hover: {bars:?}");
+        assert_eq!(bars[1], 0, "scroll bar while exporting: {bars:?}");
     }
 
     #[test]
