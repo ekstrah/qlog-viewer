@@ -1425,6 +1425,21 @@ mod tests {
     }
 
     #[test]
+    fn a_frames_event_on_path_0_does_not_attach_to_a_packet_without_a_path_id() {
+        // multipath-00 section 6: an omitted path_id does not imply path 0.
+        let f = file(&[
+            r#"{"time": 1, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 9}, "raw": {"length": 9}}}"#,
+            r#"{"time": 2, "name": "quic:frames_created", "path_id": 0, "data": {"frames": [{"frame_type": "ping"}], "packet_numbers": [9]}}"#,
+        ]);
+        let w = wire(&f, Direction::Sent);
+        assert_eq!(w.packets.len(), 1);
+        assert_eq!(w.packets[0].path_id, None);
+        assert!(w.packets[0].frames.is_empty());
+        assert_eq!(w.warnings.count(WarningKind::FramesUnattached), 1);
+        assert_eq!(w.warnings.total(), 1);
+    }
+
+    #[test]
     fn frames_are_not_attached_without_a_match() {
         let f = file(&[
             // frames: [] is logged frames: this packet is not a candidate.
