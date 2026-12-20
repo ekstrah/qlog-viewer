@@ -297,7 +297,7 @@ pub fn nice_step(min: f64) -> f64 {
 /// (steps 1, 2, 4, …) and then binary-searches the last step, so a run of
 /// increasing thresholds stays near the previous answer: O(log d) for a
 /// distance d, not O(log n).
-fn gallop<T>(items: &[T], from: usize, before: impl Fn(&T) -> bool) -> usize {
+pub(crate) fn gallop<T>(items: &[T], from: usize, before: impl Fn(&T) -> bool) -> usize {
     let n = items.len();
     let (mut lo, mut hi, mut step) = (from.min(n), from.min(n), 1usize);
     while hi < n && before(&items[hi]) {

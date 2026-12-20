@@ -322,7 +322,7 @@ pub(crate) fn trimmed(x: f64, decimals: usize) -> String {
 /// A byte count as an axis tick label. The unit (B, kB, MB, GB, TB) is the
 /// largest one that fits in `range_max`, the largest magnitude on the axis,
 /// so all ticks of an axis share it; the decimals come from the tick `step`.
-fn bytes_label(value: f64, step: f64, range_max: f64) -> String {
+pub(crate) fn bytes_label(value: f64, step: f64, range_max: f64) -> String {
     if !value.is_finite() {
         return String::new();
     }
