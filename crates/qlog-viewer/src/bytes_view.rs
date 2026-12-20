@@ -278,7 +278,10 @@ pub fn row<T, K: Copy + Eq>(
         let x0 = f.rect.left() + c as f32 * COLUMN;
         let x1 = (x0 + COLUMN).min(f.rect.right());
         let (v0, v1) = (f.value(x0), f.value(x1).min(f.hi));
-        let start = gallop(items, from, |t| span(t).1 <= v0);
+        let start = gallop(items, from, |t| {
+            let (s, e) = span(t);
+            e <= v0 && s < v0
+        });
         let end = gallop(items, start, |t| span(t).0 < v1);
         from = start;
         let Some(key) = dominant.query(start..end) else {
@@ -631,7 +634,7 @@ mod tests {
         for (_, mid, col) in cols {
             let col = col.expect("drawn per column");
             let inside: Vec<usize> = (0..spans.len())
-                .filter(|&i| spans[i].1 > col.v0 && spans[i].0 < col.v1)
+                .filter(|&i| (spans[i].1 > col.v0 || spans[i].0 >= col.v0) && spans[i].0 < col.v1)
                 .collect();
             assert_eq!(col.count, inside.len(), "{col:?}");
             assert!(inside.contains(&mid), "{col:?}: {mid}");
@@ -666,6 +669,23 @@ mod tests {
             let frames: Vec<_> = p.frames.iter().map(|b| (b.x, b.end)).collect();
             columns_match_a_scan(&f, &frames, &p.frame_dominant);
         }
+    }
+
+    #[test]
+    fn a_dense_row_counts_zero_width_bars_at_the_left_edge() {
+        // 200 bare-FIN bars at byte 0, more than the 150 columns: the view
+        // opens on (0, 1), so they all sit on its left edge.
+        let spans = vec![(0.0, 0.0); 200];
+        let dom = Dominant::new(spans.iter().map(|_| (0u8, 0)));
+        let f = frame(0.0, 1.0);
+        let cols = row(&f, Rangef::new(0.0, 10.0), &spans, |b| *b, &dom);
+        let total: usize = cols
+            .iter()
+            .filter_map(|(_, _, c)| c.as_ref())
+            .map(|c| c.count)
+            .sum();
+        assert_eq!(total, 200);
+        columns_match_a_scan(&f, &spans, &dom);
     }
 
     #[test]
