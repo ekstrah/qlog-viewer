@@ -2759,16 +2759,19 @@ mod tests {
         app.focus(1);
         app.tab = Tab::Packets;
         let sel = app.selection.unwrap();
-        let range = |app: &App, direction| -> Option<(f64, f64)> {
+        // The file's key, which closing the other file does not change.
+        let file_key = app.files[1].key.clone();
+        let range = |direction| -> (f64, f64) {
             let id = egui::Id::unique((
                 "qlog-viewer wire range",
-                &app.files[sel.file.min(app.files.len() - 1)].key,
+                &file_key,
                 sel.trace,
                 sel.group.unwrap(),
                 direction,
             ))
             .with("packets");
             ctx.data(|d| d.get_temp(id))
+                .expect("range Id matches the wire range Id in app.rs")
         };
         let show = |app: &mut App, events: Vec<egui::Event>| {
             let key = app.wire_key().unwrap();
@@ -2787,12 +2790,15 @@ mod tests {
             source: egui::MouseWheelSource::Wheel,
             modifiers: Default::default(),
         };
-        let opening = range(&app, Direction::Sent).unwrap();
+        let opening = range(Direction::Sent);
         for _ in 0..3 {
             show(&mut app, vec![egui::Event::PointerMoved(at), wheel.clone()]);
         }
-        show(&mut app, vec![]);
-        let zoomed = range(&app, Direction::Sent).unwrap();
+        // egui smooths a wheel over frames: let all of it arrive.
+        for _ in 0..10 {
+            show(&mut app, vec![]);
+        }
+        let zoomed = range(Direction::Sent);
         assert!(
             zoomed.1 - zoomed.0 < (opening.1 - opening.0) * 0.9,
             "{zoomed:?}"
@@ -2801,19 +2807,24 @@ mod tests {
         app.direction = Direction::Received;
         show(&mut app, vec![]);
         show(&mut app, vec![]);
-        let received = range(&app, Direction::Received).unwrap();
-        assert_ne!(received, zoomed);
-        assert_eq!(range(&app, Direction::Sent), Some(zoomed));
+        let key = app.wire_key().unwrap();
+        let total = ready_wire(&mut app, &ctx, key).packets.total;
+        assert_eq!(
+            range(Direction::Received),
+            crate::bytes_view::opening(total)
+        );
+        assert_ne!(range(Direction::Received), zoomed);
+        assert_eq!(range(Direction::Sent), zoomed);
         // Back: the zoomed range is kept, and so it is when another file
         // closes and this one changes its index.
         app.direction = Direction::Sent;
         show(&mut app, vec![]);
-        assert_eq!(range(&app, Direction::Sent), Some(zoomed));
+        assert_eq!(range(Direction::Sent), zoomed);
         app.close_file(0);
         app.focus(0);
         show(&mut app, vec![]);
         show(&mut app, vec![]);
-        assert_eq!(range(&app, Direction::Sent), Some(zoomed));
+        assert_eq!(range(Direction::Sent), zoomed);
     }
 
     /// One frame with the detail panel and the central panel in an 800 ×
