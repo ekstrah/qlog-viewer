@@ -660,7 +660,8 @@ fn edge_frames_outside_packet_events() {
 /// and 1-RTT packets, `raw.data` without `raw.length`, a packet without any
 /// length, a STREAM frame with only `raw.length` and one with only
 /// `raw.data`, PADDING with only `raw.payload_length`, and a 1-RTT packet
-/// with `length < payload_length + 16`.
+/// with `length < payload_length + 16`, plus a 1-RTT packet whose header
+/// would be 36 bytes (RFC 9000 §17.3.1 allows 2 to 25).
 #[test]
 fn edge_lengths() {
     let f = open("edge/lengths.qlog");
@@ -688,8 +689,9 @@ fn edge_lengths() {
             (PacketType::Handshake, Some(48), split(12, 20, false)),
             // 1216 - 1186 - 16 = 14: no packet number is 14 bytes.
             (PacketType::Initial, Some(1216), None),
-            // 1252 - 1200 - 16 = 36 bytes of header.
-            (PacketType::OneRtt, Some(1252), split(36, 1200, false)),
+            // 1252 - 1200 - 16 = 36 bytes of header; a 1-RTT header is 2 to
+            // 25 bytes (RFC 9000 §17.3.1), so it has no segments.
+            (PacketType::OneRtt, Some(1252), None),
             // 100 < 90 + 16.
             (PacketType::OneRtt, Some(100), None),
             (PacketType::OneRtt, None, None),
@@ -718,13 +720,14 @@ fn edge_lengths() {
     );
     for kind in [
         WarningKind::PacketNumberSize,
+        WarningKind::HeaderSize,
         WarningKind::CryptoNoLength,
         WarningKind::PacketLengths,
         WarningKind::PacketNoLength,
     ] {
         assert_eq!(w.warnings.count(kind), 1, "{kind:?}");
     }
-    assert_eq!(w.warnings.total(), 4, "{:?}", w.warnings);
+    assert_eq!(w.warnings.total(), 5, "{:?}", w.warnings);
 
     // One STREAM frame has no raw.length: the strip counts frames.
     let m = multiplex(&w, &t.events);
@@ -769,10 +772,12 @@ fn edge_lengths() {
             // No split: frames from the packet's start.
             (1230.0, 1100, Frame(FrameType::Crypto)),
             (2330.0, 116, Unaccounted),
-            // Payload from 2446 + 36: 1000 + 190 of 1200 bytes.
-            (2482.0, 1000, Stream(0)),
-            (3482.0, 190, Frame(FrameType::Padding)),
-            (3672.0, 10, Unaccounted),
+            // No split (36-byte 1-RTT header): frames from the packet's
+            // start, 2446 + 1000 = 3446, + 190 = 3636; the 1252 - 1190 = 62
+            // bytes left to 3698 are unaccounted.
+            (2446.0, 1000, Stream(0)),
+            (3446.0, 190, Frame(FrameType::Padding)),
+            (3636.0, 62, Unaccounted),
             // The STREAM frame has no size; the PING has 1 byte.
             (3698.0, 1, Frame(FrameType::Ping)),
             (3699.0, 99, Unaccounted),

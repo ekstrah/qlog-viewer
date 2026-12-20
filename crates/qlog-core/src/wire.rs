@@ -693,6 +693,22 @@ fn split(t: PacketType, raw: &RawInfo, w: &mut Warnings, at: Option<u64>) -> Opt
         w.add(WarningKind::PacketNumberSize, at);
         return None;
     }
+    // A whole packet's header (RFC 9000 §17.3.1, §17.2): 1-RTT has a flags
+    // byte, a Destination Connection ID of at most 20 bytes and a 1 to 4
+    // byte packet number. A long header has a flags byte, 4 version bytes,
+    // 2 connection ID length bytes, a Length of at least 1 byte and a
+    // packet number of at least 1 byte; Initial adds a Token Length of at
+    // least 1 byte. Connection IDs and the token are unbounded here.
+    let fits = match t {
+        _ if prefix_missing => true,
+        OneRtt => (2..=25).contains(&head),
+        Initial => head >= 10,
+        _ => head >= 9,
+    };
+    if !fits {
+        w.add(WarningKind::HeaderSize, at);
+        return None;
+    }
     Some(Split {
         head,
         payload,
@@ -952,7 +968,7 @@ mod tests {
         // spec §5.9; 60 bytes of raw.data.
         let data = "00".repeat(60);
         let f = file(&[
-            &sent("1RTT", r#""raw": {"length": 1252, "payload_length": 1200}"#),
+            &sent("1RTT", r#""raw": {"length": 1220, "payload_length": 1200}"#),
             &sent(
                 "initial",
                 r#""raw": {"length": 1200, "payload_length": 1182}"#,
@@ -988,7 +1004,7 @@ mod tests {
         assert_eq!(
             splits,
             vec![
-                split(1252 - 1200 - 16, 1200, false),
+                split(1220 - 1200 - 16, 1200, false),
                 split(2, 1182, true),
                 split(4, 80, true),
                 split(1, 33, true),
@@ -1052,6 +1068,53 @@ mod tests {
         assert_eq!(w.packets[0].length, Some(1216));
         assert_eq!(w.warnings.count(WarningKind::PacketNumberSize), 3);
         assert_eq!(w.warnings.total(), 3);
+    }
+
+    /// A packet of type `ty` whose raw.data has `head + 20 + 16` bytes and
+    /// whose payload_length is 20: a header of `head` bytes.
+    fn sized_from_data(ty: &str, head: usize) -> String {
+        let data = "00".repeat(head + 20 + 16);
+        sent(
+            ty,
+            &format!(r#""raw": {{"data": "{data}", "payload_length": 20}}"#),
+        )
+    }
+
+    #[test]
+    fn a_header_size_the_packet_type_cannot_have_gets_no_split() {
+        // RFC 9000 §17.3.1: a 1-RTT header is 2 to 25 bytes.
+        // §17.2: a long header is at least 9 bytes, 10 with a Token Length.
+        let f = file(&[
+            &sized_from_data("1RTT", 1),
+            &sized_from_data("1RTT", 2),
+            &sized_from_data("1RTT", 25),
+            &sized_from_data("1RTT", 26),
+            &sized_from_data("initial", 9),
+            &sized_from_data("initial", 10),
+            &sized_from_data("handshake", 8),
+            &sized_from_data("handshake", 9),
+            &sized_from_data("0RTT", 8),
+            &sized_from_data("0RTT", 9),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        let splits: Vec<_> = w.packets.iter().map(|p| p.split).collect();
+        assert_eq!(
+            splits,
+            vec![
+                None,
+                split(2, 20, false),
+                split(25, 20, false),
+                None,
+                None,
+                split(10, 20, false),
+                None,
+                split(9, 20, false),
+                None,
+                split(9, 20, false),
+            ]
+        );
+        assert_eq!(w.warnings.count(WarningKind::HeaderSize), 5);
+        assert_eq!(w.warnings.total(), 5);
     }
 
     #[test]

@@ -81,6 +81,9 @@ pub enum WarningKind {
     /// A long-header packet whose `raw.length − raw.payload_length − 16`
     /// is not a packet number size; its segments are not shown.
     PacketNumberSize,
+    /// A packet sized from raw.data, or a 1-RTT packet, whose header size is
+    /// impossible for its type; its segments are not shown.
+    HeaderSize,
     /// A protected packet with `raw.length < raw.payload_length + 16`; its
     /// segments are not shown.
     PacketLengths,
@@ -171,6 +174,9 @@ impl WarningKind {
             Self::PacketNumberSize => {
                 "long-header raw.length minus payload_length and the 16-byte tag is not 1 to 4 packet number bytes; no segments shown"
             }
+            Self::HeaderSize => {
+                "the header size raw.length minus payload_length and the 16-byte tag leaves is impossible for its packet type; no segments shown"
+            }
             Self::PacketLengths => {
                 "raw.length is less than raw.payload_length plus the 16-byte tag; no segments shown"
             }
@@ -231,6 +237,7 @@ impl WarningKind {
             Self::BufferTrigger => "quic-events-14 §5.8",
             Self::PacketNoLength => "spec §6.6; main-schema-15 §10",
             Self::PacketNumberSize => "quic-events-14 §8.8; RFC 9000 §17.1",
+            Self::HeaderSize => "RFC 9000 §17.2, §17.3.1; quic-events-14 §1.2",
             Self::PacketLengths => "quic-events-14 §1.2",
             Self::CryptoNoLength => "quic-events-14 §8.13.7",
             Self::FramesPacketNumbers => "quic-events-14 §5.14",
@@ -344,6 +351,7 @@ mod tests {
             BufferTrigger,
             PacketNoLength,
             PacketNumberSize,
+            HeaderSize,
             PacketLengths,
             CryptoNoLength,
             FramesPacketNumbers,
