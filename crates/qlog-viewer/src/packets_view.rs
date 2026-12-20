@@ -612,7 +612,15 @@ mod tests {
                 x: f64::from(i) * 10.0,
                 end: f64::from(i + 1) * 10.0,
                 length: 10,
-                split: None,
+                split: Some(SplitBar {
+                    sizes: Split {
+                        head: 2,
+                        payload: 2,
+                        prefix_missing: true,
+                    },
+                    payload: f64::from(i) * 10.0 + 2.0,
+                    tag: f64::from(i) * 10.0 + 4.0,
+                }),
                 packet_type: if (300..400).contains(&i) {
                     PacketType::Handshake
                 } else {
@@ -643,7 +651,7 @@ mod tests {
         assert_eq!((c.count, c.key), (8, PacketType::Handshake));
         assert_eq!(
             readout(&p, l.hits[50].item),
-            "column [3333, 3400), 8 packets, mostly handshake\nhandshake 336\n[3360, 3370) 10 bytes"
+            "column [3333, 3400), 8 packets, mostly handshake\nhandshake 336\n[3360, 3370) 10 bytes\npacket number (long-header prefix not logged) [3360, 3362) 2 bytes\npayload [3362, 3364) 2 bytes\nAEAD tag [3364, 3370) 16 bytes"
         );
         assert_eq!(event(&p, l.hits[50].item), Some(336));
         // No segments, marks or lines per packet in columns.
