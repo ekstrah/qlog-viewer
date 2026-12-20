@@ -423,9 +423,9 @@ struct RawField {
     raw: Option<RawInfo>,
 }
 
-/// One element of a `frames` array: None when it is not a $QuicFrame (not
-/// an object) or a field read here does not match its definition. One bad
-/// frame never fails its packet.
+/// One element of a `frames` array: None when it is not a $QuicFrame
+/// (quic-events-14 §8.13; not an object) or a field read here does not match
+/// its definition. One bad frame never fails its packet.
 struct FrameElem(Option<Frame>);
 
 impl<'de> Deserialize<'de> for FrameElem {
