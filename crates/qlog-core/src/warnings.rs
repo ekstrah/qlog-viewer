@@ -95,6 +95,9 @@ pub enum WarningKind {
     /// An HTTP/3 frame without a length; the rest of its stream is not
     /// mapped onto STREAM bytes.
     H3NoLength,
+    /// A STREAM frame without `raw.length`; the Streams view's x axis is
+    /// frame index.
+    StreamNoLength,
 }
 
 impl WarningKind {
@@ -178,6 +181,9 @@ impl WarningKind {
             Self::H3NoLength => {
                 "an HTTP/3 frame has no raw length; the rest of its stream is not mapped"
             }
+            Self::StreamNoLength => {
+                "STREAM frame has no raw.length; the Streams view's x axis is frame index"
+            }
         }
     }
 
@@ -226,6 +232,7 @@ impl WarningKind {
                 "spec §5.8 (attachment is viewer behavior; quic-events-14 §5.14 defines only the index mapping)"
             }
             Self::H3NoLength => "spec §6.6; main-schema-15 §10",
+            Self::StreamNoLength => "spec §6.5; quic-events-14 §8.13.9",
         }
     }
 }
@@ -335,6 +342,7 @@ mod tests {
             FramesPacketNumbers,
             FramesUnattached,
             H3NoLength,
+            StreamNoLength,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());
