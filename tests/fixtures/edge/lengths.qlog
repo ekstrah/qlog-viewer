@@ -1,0 +1,11 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"title": "lengths", "vantage_point": {"type": "client"}, "event_schemas": ["urn:ietf:params:qlog:events:quic-14"], "events": [
+  {"time": 0, "name": "quic:packet_sent", "data": {"header": {"packet_type": "initial", "packet_number": 0}, "raw": {"length": 1182, "payload_length": 1162}, "frames": [{"frame_type": "crypto", "offset": 0, "raw": {"length": 1100}}, {"frame_type": "padding", "raw": {"payload_length": 50}}]}},
+  {"time": 1, "name": "quic:packet_sent", "data": {"header": {"packet_type": "handshake", "packet_number": 0}, "raw": {"data": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", "payload_length": 20}, "frames": [{"frame_type": "crypto", "offset": 0, "raw": {"data": "0a0b"}}]}},
+  {"time": 2, "name": "quic:packet_sent", "data": {"header": {"packet_type": "initial", "packet_number": 1}, "raw": {"length": 1216, "payload_length": 1186}, "frames": [{"frame_type": "crypto", "offset": 1100, "raw": {"length": 1100}}]}},
+  {"time": 3, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "raw": {"length": 1252, "payload_length": 1200}, "frames": [{"frame_type": "stream", "stream_id": 0, "raw": {"length": 1000}}, {"frame_type": "padding", "raw": {"payload_length": 190}}]}},
+  {"time": 4, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 1}, "raw": {"length": 100, "payload_length": 90}, "frames": [{"frame_type": "stream", "stream_id": 0, "offset": 1000, "raw": {"data": "0011223344"}}, {"frame_type": "ping", "raw": {"data": "01"}}]}},
+  {"time": 5, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 2}, "frames": [{"frame_type": "stream", "stream_id": 4, "raw": {"length": 10}}]}},
+  {"time": 6, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 3}, "raw": {"data": "000000000000000000000000000000000000000000000000"}, "frames": [{"frame_type": "ack", "acked_ranges": [[0]], "raw": {"length": 3}}]}}
+ ]}
+]}

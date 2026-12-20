@@ -1,0 +1,14 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"title": "frames outside packet events", "vantage_point": {"type": "client"}, "event_schemas": ["urn:ietf:params:qlog:events:quic-14"], "events": [
+  {"time": 0, "name": "quic:frames_created", "data": {"frames": [{"frame_type": "crypto", "offset": 0, "raw": {"length": 250}}], "packet_numbers": [0]}},
+  {"time": 1, "name": "quic:packet_sent", "data": {"header": {"packet_type": "initial", "packet_number": 0}, "raw": {"length": 300}}},
+  {"time": 2, "name": "quic:frames_created", "data": {"frames": [{"frame_type": "ack", "acked_ranges": [[0]]}]}},
+  {"time": 5, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "raw": {"length": 1000}}},
+  {"time": 6, "name": "quic:frames_created", "data": {"frames": [{"frame_type": "stream", "stream_id": 0, "offset": 0, "raw": {"length": 400}}, {"frame_type": "stream", "stream_id": 0, "offset": 400, "raw": {"length": 500}}], "packet_numbers": [0, 0]}},
+  {"time": 7, "name": "quic:frames_created", "data": {"frames": [{"frame_type": "ping"}, {"frame_type": "ping"}], "packet_numbers": [1]}},
+  {"time": 8, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 1}, "raw": {"length": 200}, "frames": [{"frame_type": "stream", "stream_id": 4, "raw": {"length": 150}}]}},
+  {"time": 9, "name": "quic:frames_created", "data": {"frames": [{"frame_type": "max_data", "maximum": 100000}], "packet_numbers": [1]}},
+  {"time": 10, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": 7}, "raw": {"length": 100}}},
+  {"time": 11, "name": "quic:frames_parsed", "data": {"frames": [{"frame_type": "ack", "acked_ranges": [[0, 1]], "raw": {"length": 5}}], "packet_numbers": [7]}}
+ ]}
+]}

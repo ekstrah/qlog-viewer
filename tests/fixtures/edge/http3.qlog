@@ -1,0 +1,23 @@
+{"file_schema": "urn:ietf:params:qlog:file:contained", "serialization_format": "application/qlog+json", "traces": [
+ {"title": "http3", "vantage_point": {"type": "client"}, "event_schemas": ["urn:ietf:params:qlog:events:quic-14", "urn:ietf:params:qlog:events:http3-14"], "events": [
+  {"time": 0, "name": "http3:stream_type_set", "data": {"initiator": "local", "stream_id": 0, "stream_type": "request"}},
+  {"time": 0, "name": "http3:stream_type_set", "data": {"initiator": "local", "stream_id": 2, "stream_type": "control"}},
+  {"time": 0, "name": "http3:stream_type_set", "data": {"initiator": "local", "stream_id": 6, "stream_type": "qpack_encode"}},
+  {"time": 0.5, "name": "http3:frame_created", "data": {"stream_id": 2, "frame": {"frame_type": "settings", "settings": [], "raw": {"length": 12}}}},
+  {"time": 0.6, "name": "http3:frame_created", "data": {"stream_id": 0, "frame": {"frame_type": "headers", "headers": [{"name": ":method", "value": "GET"}], "raw": {"length": 60}}}},
+  {"time": 1, "name": "quic:packet_sent", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "raw": {"length": 150}, "frames": [{"frame_type": "stream", "stream_id": 2, "raw": {"length": 13}}, {"frame_type": "stream", "stream_id": 6, "raw": {"length": 5}}, {"frame_type": "stream", "stream_id": 0, "fin": true, "raw": {"length": 60}}]}},
+  {"time": 9, "name": "http3:stream_type_set", "data": {"initiator": "remote", "stream_id": 3, "stream_type": "control"}},
+  {"time": 9, "name": "http3:stream_type_set", "data": {"initiator": "remote", "stream_id": 7, "stream_type": "qpack_encode"}},
+  {"time": 9, "name": "http3:stream_type_set", "data": {"initiator": "remote", "stream_id": 11, "stream_type": "push", "associated_push_id": 0}},
+  {"time": 10, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": 0}, "raw": {"length": 200}, "frames": [{"frame_type": "stream", "stream_id": 3, "raw": {"length": 20}}, {"frame_type": "stream", "stream_id": 0, "raw": {"length": 120}}]}},
+  {"time": 10.1, "name": "http3:frame_parsed", "data": {"stream_id": 3, "frame": {"frame_type": "settings", "settings": [], "raw": {"length": 19}}}},
+  {"time": 10.2, "name": "http3:frame_parsed", "data": {"stream_id": 0, "frame": {"frame_type": "headers", "headers": [{"name": ":status", "value": "200"}], "raw": {"length": 50}}}},
+  {"time": 10.3, "name": "http3:frame_parsed", "data": {"stream_id": 0, "frame": {"frame_type": "data", "raw": {"length": 300}}}},
+  {"time": 11, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": 1}, "raw": {"length": 200}, "frames": [{"frame_type": "stream", "stream_id": 0, "offset": 120, "raw": {"length": 150}}]}},
+  {"time": 12, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": 2}, "raw": {"length": 200}, "frames": [{"frame_type": "stream", "stream_id": 0, "offset": 60, "raw": {"length": 120}}, {"frame_type": "stream", "stream_id": 11, "raw": {"length": 30}}]}},
+  {"time": 12.1, "name": "http3:frame_parsed", "data": {"stream_id": 11, "frame": {"frame_type": "data", "raw": {"length": 10}}}},
+  {"time": 13, "name": "quic:packet_received", "data": {"header": {"packet_type": "1RTT", "packet_number": 3}, "raw": {"length": 200}, "frames": [{"frame_type": "stream", "stream_id": 0, "offset": 270, "raw": {"length": 100}}, {"frame_type": "stream", "stream_id": 7, "raw": {"length": 10}}]}},
+  {"time": 13.1, "name": "http3:frame_parsed", "data": {"stream_id": 0, "frame": {"frame_type": "data"}}},
+  {"time": 13.2, "name": "http3:frame_parsed", "data": {"stream_id": 0, "frame": {"frame_type": "data", "raw": {"length": 10}}}}
+ ]}
+]}

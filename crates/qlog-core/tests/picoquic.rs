@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
 use qlog_core::trace::VantagePointType;
+use qlog_core::wire::Direction;
 use qlog_core::{Format, Trace, TraceEntry, WarningKind};
 
 fn fixture(rel: &str) -> PathBuf {
@@ -316,5 +317,222 @@ fn sequence_diagram_of_the_picoquic_pairs() {
         },
     ] {
         check_sequence(&e);
+    }
+}
+
+/// The Streams and Packets views of one direction of one picoquic file
+/// (spec §6.5, §6.6). The expected numbers were computed independently from
+/// the fixture JSON with a script.
+struct WireExpect {
+    rel: &'static str,
+    direction: Direction,
+    packets: usize,
+    /// The bytes of every packet: the Packets view's extent.
+    total: u64,
+    /// Long-header packets whose lengths leave a packet number outside 1..=4
+    /// bytes (see README.md).
+    packet_number_size: u64,
+    /// Bars of the frames row: sized frames, then the unaccounted bytes and
+    /// their bars.
+    frame_bars: usize,
+    unaccounted: u64,
+    unaccounted_bars: usize,
+    /// Per stream, in the order of its first frame: (id, frames, bytes,
+    /// retransmitted bytes).
+    streams: Vec<(u64, u64, u64, u64)>,
+}
+
+fn check_wire(e: &WireExpect) {
+    use qlog_core::packetization::{FrameKind, packetize};
+    use qlog_core::streams::multiplex;
+    use qlog_core::wire::{FrameType, derive};
+    let rel = e.rel;
+    let f = qlog_core::open(&fixture(rel), &AtomicU64::new(0)).unwrap();
+    let TraceEntry::Trace(t) = &f.traces[0] else {
+        panic!("{rel}: TraceError");
+    };
+    let w = derive(&f, t, 0, e.direction);
+    assert_eq!(w.packets.len(), e.packets, "{rel}");
+    // picoquic gives every packet raw.length, and no packet a split: its
+    // long-header lengths fail the packet number rule, and its 1-RTT packets
+    // log no payload_length.
+    assert!(
+        w.packets
+            .iter()
+            .all(|p| p.length.is_some() && p.split.is_none())
+    );
+    assert_eq!(
+        w.warnings.count(WarningKind::PacketNumberSize),
+        e.packet_number_size,
+        "{rel}"
+    );
+    assert_eq!(
+        w.warnings.total(),
+        e.packet_number_size,
+        "{rel}: {:?}",
+        w.warnings
+    );
+    // PADDING is logged without raw (loglib/qlog_frames.c), so it has no size.
+    for x in w
+        .frames
+        .iter()
+        .filter(|x| x.frame_type == FrameType::Padding)
+    {
+        assert_eq!(x.size, None, "{rel}");
+    }
+    // picoquic logs no http3 events, though its streams carry HTTP/3.
+    assert!(!w.has_h3 && w.h3.is_empty(), "{rel}");
+
+    // Every STREAM frame has raw.length: the strip is in bytes.
+    let m = multiplex(&w, &t.events);
+    assert!(
+        !m.by_index && m.warnings.is_empty(),
+        "{rel}: {:?}",
+        m.warnings
+    );
+    let rows: Vec<(u64, u64, u64, u64)> = m
+        .rows
+        .iter()
+        .map(|r| (r.stream_id, r.frames, r.bytes, r.retransmitted))
+        .collect();
+    assert_eq!(rows, e.streams, "{rel}");
+    let bytes: u64 = e.streams.iter().map(|s| s.2).sum();
+    assert_eq!(m.total, bytes as f64, "{rel}");
+    let retransmissions = m.items.iter().filter(|i| i.retransmission).count();
+    let retransmitted_frames = e.streams.iter().filter(|s| s.3 > 0).count();
+    assert_eq!(retransmissions, retransmitted_frames, "{rel}");
+
+    let p = packetize(&w, &t.events);
+    assert_eq!(p.packets.len(), e.packets, "{rel}");
+    assert_eq!(p.total, e.total as f64, "{rel}");
+    let unaccounted: Vec<u64> = p
+        .frames
+        .iter()
+        .filter(|b| b.kind == FrameKind::Unaccounted)
+        .map(|b| b.width)
+        .collect();
+    assert_eq!(p.frames.len() - unaccounted.len(), e.frame_bars, "{rel}");
+    assert_eq!(unaccounted.len(), e.unaccounted_bars, "{rel}");
+    assert_eq!(unaccounted.iter().sum::<u64>(), e.unaccounted, "{rel}");
+    let drawn: u64 = p.frames.iter().map(|b| b.width).sum();
+    assert_eq!(
+        drawn, e.total,
+        "{rel}: every byte of a packet is in one bar"
+    );
+    assert!(
+        p.warnings.is_empty() && !p.has_h3,
+        "{rel}: {:?}",
+        p.warnings
+    );
+}
+
+#[test]
+fn streams_and_packets_of_the_picoquic_runs() {
+    use qlog_core::wire::Direction::{Received, Sent};
+    // Streams 2, 6, 10 (client) and 3, 7, 11 (server) are the HTTP/3
+    // control and QPACK streams: 40, 1 and 1 bytes. Stream 0 carries the
+    // request and the response to `0:/200000`.
+    let client_streams = vec![(2, 1, 40, 0), (6, 1, 1, 0), (10, 1, 1, 0), (0, 1, 39, 0)];
+    let server_streams = vec![
+        (3, 1, 40, 0),
+        (7, 1, 1, 0),
+        (11, 1, 1, 0),
+        (0, 145, 200025, 0),
+    ];
+    let expect = [
+        WireExpect {
+            rel: "single-path/client.qlog",
+            direction: Sent,
+            packets: 19,
+            total: 2697,
+            packet_number_size: 3,
+            frame_bars: 7,
+            unaccounted: 1027,
+            unaccounted_bars: 19,
+            streams: client_streams.clone(),
+        },
+        WireExpect {
+            rel: "single-path/client.qlog",
+            direction: Received,
+            packets: 151,
+            total: 209627,
+            packet_number_size: 4,
+            frame_bars: 153,
+            unaccounted: 6986,
+            unaccounted_bars: 151,
+            streams: server_streams.clone(),
+        },
+        WireExpect {
+            rel: "single-path/server.qlog",
+            direction: Sent,
+            packets: 151,
+            total: 207211,
+            packet_number_size: 4,
+            frame_bars: 153,
+            unaccounted: 4570,
+            unaccounted_bars: 151,
+            streams: server_streams.clone(),
+        },
+        WireExpect {
+            rel: "single-path/server.qlog",
+            direction: Received,
+            packets: 19,
+            total: 3001,
+            packet_number_size: 3,
+            frame_bars: 7,
+            unaccounted: 1331,
+            unaccounted_bars: 19,
+            streams: client_streams.clone(),
+        },
+        // The client sent its four STREAM frames in 0-RTT #0 and again in
+        // 1-RTT #1: the second copies are retransmissions.
+        WireExpect {
+            rel: "multipath/client.qlog",
+            direction: Sent,
+            packets: 19,
+            total: 3834,
+            packet_number_size: 4,
+            frame_bars: 11,
+            unaccounted: 2032,
+            unaccounted_bars: 19,
+            streams: vec![(2, 2, 80, 40), (6, 2, 2, 1), (10, 2, 2, 1), (0, 2, 78, 39)],
+        },
+        WireExpect {
+            rel: "multipath/client.qlog",
+            direction: Received,
+            packets: 151,
+            total: 209966,
+            packet_number_size: 4,
+            frame_bars: 153,
+            unaccounted: 7322,
+            unaccounted_bars: 151,
+            streams: server_streams.clone(),
+        },
+        WireExpect {
+            rel: "multipath/server.qlog",
+            direction: Sent,
+            packets: 151,
+            total: 207550,
+            packet_number_size: 4,
+            frame_bars: 153,
+            unaccounted: 4906,
+            unaccounted_bars: 151,
+            streams: server_streams,
+        },
+        // The server never received the 0-RTT packet.
+        WireExpect {
+            rel: "multipath/server.qlog",
+            direction: Received,
+            packets: 18,
+            total: 3480,
+            packet_number_size: 3,
+            frame_bars: 7,
+            unaccounted: 1759,
+            unaccounted_bars: 18,
+            streams: client_streams,
+        },
+    ];
+    for e in &expect {
+        check_wire(e);
     }
 }

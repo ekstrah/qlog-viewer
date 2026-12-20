@@ -39,3 +39,22 @@ events SHOULD be logged in time order. The loader sorts them and raises one
 that warning on the server files and none on the client files.
 
 The files are renamed from picoquic's `<odcid>.client.qlog` / `<odcid>.server.qlog`.
+
+Known deviation (warned by the Packets view): picoquic logs a packet's
+`raw.length` as the whole packet, header included, and on a sent packet
+without the 16-byte AEAD tag. `qlog_fns_packet_start` (`loglib/qlog_fns.c`)
+writes `raw.length` from its `byte_length` argument. For a sent packet,
+`qlog_fns_outgoing_packet` passes the plaintext `length` that
+`picoquic/sender.c` hands to `picoquic_log_outgoing_packet` before the AEAD
+tag is added: the client's first Initial is logged as 1216 bytes and sent in
+a 1232-byte datagram (`quic:udp_datagrams_sent`). The server logs the same
+packet received as 1232 bytes. quic-events-14 §8.8 says `raw.length` of an
+Initial, Handshake or 0-RTT packet is the header's Length field (the packet
+number plus the payload), and §1.2 counts the tag in the lengths. With
+`payload_length` 1186, the packet number would be 1216 - 1186 - 16 = 14
+bytes, so every long-header packet gives one "packet number not 1 to 4
+bytes" warning and is drawn without segments. 1-RTT packets log no
+`payload_length`, so they have no segments either.
+
+`qlog_frames` (`loglib/qlog_frames.c`) logs PADDING with `frame_type` only,
+so PADDING has no size and its bytes are drawn as unaccounted.
