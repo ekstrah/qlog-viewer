@@ -92,6 +92,9 @@ pub enum WarningKind {
     /// A frame whose packet number matches no packet event without
     /// `frames`; it is attached to no packet.
     FramesUnattached,
+    /// An HTTP/3 frame without a length; the rest of its stream is not
+    /// mapped onto STREAM bytes.
+    H3NoLength,
 }
 
 impl WarningKind {
@@ -172,6 +175,9 @@ impl WarningKind {
             Self::FramesUnattached => {
                 "a frame's packet number matches no packet event without frames (on its path, when the frames event has a path_id); not attached"
             }
+            Self::H3NoLength => {
+                "an HTTP/3 frame has no raw length; the rest of its stream is not mapped"
+            }
         }
     }
 
@@ -199,7 +205,7 @@ impl WarningKind {
             Self::TrailingData | Self::InvalidJson => "RFC 8259 §2; main-schema-15 §11.1",
             Self::PacketHeaderMissing => "quic-events-14 §5.5, §5.6",
             Self::MalformedEventData => {
-                "spec §5.8; the event's definition in quic-events-14 or multipath-00"
+                "spec §5.8; the event's definition in quic-events-14, h3-events-14 or multipath-00"
             }
             Self::InvertedAckRange => "quic-events-14 §8.13.3",
             Self::LossTrigger => "quic-events-14 §7.4",
@@ -219,6 +225,7 @@ impl WarningKind {
             Self::FramesUnattached => {
                 "spec §5.8 (attachment is viewer behavior; quic-events-14 §5.14 defines only the index mapping)"
             }
+            Self::H3NoLength => "spec §6.6; main-schema-15 §10",
         }
     }
 }
@@ -327,6 +334,7 @@ mod tests {
             CryptoNoLength,
             FramesPacketNumbers,
             FramesUnattached,
+            H3NoLength,
         ] {
             assert!(!k.message().is_empty());
             assert!(!k.rule().is_empty());

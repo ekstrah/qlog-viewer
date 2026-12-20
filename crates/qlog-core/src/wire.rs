@@ -1,7 +1,8 @@
 //! The wire image of one direction of one (trace, group) (spec §5.8, §5.9):
 //! packets with their lengths and segments, and the frames inside them with
-//! their sizes, including frames logged outside packet events. The Streams
-//! and Packets views (spec §6.5, §6.6) are built from it.
+//! their sizes, including frames logged outside packet events; and the
+//! HTTP/3 frames and stream types. The Streams and Packets views (spec §6.5,
+//! §6.6) are built from it.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -43,6 +44,15 @@ impl Direction {
         match self {
             Direction::Sent => "quic:frames_created",
             Direction::Received => "quic:frames_parsed",
+        }
+    }
+
+    /// `http3:frame_created` (h3-events-14 §3.5) or `http3:frame_parsed`
+    /// (§3.6).
+    pub fn h3_event(self) -> &'static str {
+        match self {
+            Direction::Sent => "http3:frame_created",
+            Direction::Received => "http3:frame_parsed",
         }
     }
 
@@ -159,6 +169,74 @@ impl FrameType {
     }
 }
 
+/// The `frame_type` of an $HTTP3Frame: one that h3-events-14 §4.2 defines
+/// (Figure 13), or an `Extension`, whose name is `Wire::extensions[i]`
+/// (Figure 12 allows any frame).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum H3FrameType {
+    Data,
+    Headers,
+    CancelPush,
+    Settings,
+    PushPromise,
+    Goaway,
+    MaxPushId,
+    Reserved,
+    Unknown,
+    PriorityUpdate,
+    Origin,
+    Extension(u32),
+}
+
+/// h3-events-14 §4.2.1 to §4.2.11.
+pub const H3_FRAME_TYPES: [(&str, H3FrameType); 11] = [
+    ("data", H3FrameType::Data),
+    ("headers", H3FrameType::Headers),
+    ("cancel_push", H3FrameType::CancelPush),
+    ("settings", H3FrameType::Settings),
+    ("push_promise", H3FrameType::PushPromise),
+    ("goaway", H3FrameType::Goaway),
+    ("max_push_id", H3FrameType::MaxPushId),
+    ("reserved", H3FrameType::Reserved),
+    ("unknown", H3FrameType::Unknown),
+    ("priority_update", H3FrameType::PriorityUpdate),
+    ("origin", H3FrameType::Origin),
+];
+
+impl H3FrameType {
+    /// The `frame_type` value, with `extensions` for an extension's name.
+    pub fn name(self, extensions: &[String]) -> &str {
+        match self {
+            H3FrameType::Extension(i) => extension(extensions, i),
+            t => draft_name(&H3_FRAME_TYPES, t),
+        }
+    }
+}
+
+/// $HTTP3StreamType (h3-events-14 §3.3, Figure 4). It is a socket: another
+/// value is an `Extension`, whose name is `Wire::extensions[i]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StreamType {
+    Request,
+    Control,
+    Push,
+    Reserved,
+    Unknown,
+    QpackEncode,
+    QpackDecode,
+    Extension(u32),
+}
+
+const STREAM_TYPES: [(&str, StreamType); 7] = [
+    ("request", StreamType::Request),
+    ("control", StreamType::Control),
+    ("push", StreamType::Push),
+    ("reserved", StreamType::Reserved),
+    ("unknown", StreamType::Unknown),
+    ("qpack_encode", StreamType::QpackEncode),
+    ("qpack_decode", StreamType::QpackDecode),
+];
+
 /// The name of a type the draft defines, from its `table`.
 fn draft_name<T: PartialEq>(table: &[(&'static str, T)], t: T) -> &'static str {
     table
@@ -233,6 +311,19 @@ pub struct StreamPart {
     pub fin: bool,
 }
 
+/// One `http3:frame_created` or `http3:frame_parsed`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct H3Frame {
+    /// The event's index row in its trace.
+    pub row: u32,
+    pub stream_id: u64,
+    pub frame_type: H3FrameType,
+    /// `frame.raw.length`, else derived from `frame.raw.data`
+    /// (main-schema-15 §11.4): the whole frame, header included
+    /// (main-schema-15 §10).
+    pub length: Option<u64>,
+}
+
 /// One direction of one (trace, group), in packet order: the index's row
 /// order, which is time order (spec §5.6).
 #[derive(Debug, Default)]
@@ -242,8 +333,15 @@ pub struct Wire {
     pub frames: Vec<WireFrame>,
     /// The STREAM frames, in the order of `frames`.
     pub streams: Vec<StreamPart>,
-    /// The names of extension types (`PacketType::Extension` and
-    /// `FrameType::Extension`).
+    /// The direction's HTTP/3 frames, in event row order.
+    pub h3: Vec<H3Frame>,
+    /// Whether the group has the direction's HTTP/3 frame event; the
+    /// Packets view shows its h3 row only then (spec §6.6).
+    pub has_h3: bool,
+    /// Stream types from `http3:stream_type_set`, of either direction. The
+    /// first event for a stream wins.
+    pub stream_types: HashMap<u64, StreamType>,
+    /// The names of extension types (the `Extension` variants).
     pub extensions: Vec<String>,
     /// Warnings found while deriving (spec §9.2).
     pub warnings: Warnings,
@@ -254,6 +352,8 @@ pub struct Wire {
 enum Kind {
     Packet,
     Frames,
+    H3,
+    StreamType,
 }
 
 fn kind_of(name: &str, direction: Direction) -> Option<Kind> {
@@ -261,6 +361,10 @@ fn kind_of(name: &str, direction: Direction) -> Option<Kind> {
         Some(Kind::Packet)
     } else if name == direction.frames_event() {
         Some(Kind::Frames)
+    } else if name == direction.h3_event() {
+        Some(Kind::H3)
+    } else if name == "http3:stream_type_set" {
+        Some(Kind::StreamType)
     } else {
         None
     }
@@ -270,6 +374,14 @@ fn kind_of(name: &str, direction: Direction) -> Option<Kind> {
 enum Named<T> {
     Draft(T),
     Extension(String),
+}
+
+/// `name` looked up in a draft's `table` of types.
+fn named<T: Copy>(table: &[(&str, T)], name: String) -> Named<T> {
+    match table.iter().find(|(d, _)| *d == name) {
+        Some(&(_, t)) => Named::Draft(t),
+        None => Named::Extension(name),
+    }
 }
 
 /// One frame, parsed (spec §5.8: in two stages, `frame_type` first).
@@ -323,24 +435,27 @@ impl<'de> Deserialize<'de> for FrameElem {
     }
 }
 
-/// Decodes one frame in two stages (spec §5.8), and sizes it (spec §5.9).
-fn frame(text: &str) -> Option<Frame> {
-    // An array would read as a struct's fields in order.
+/// The first stage of decoding a frame (spec §5.8): its `frame_type` alone,
+/// looked up in the draft's `table`. A `frame_type` that is not a string
+/// names the extension `?`. Also whether the name holds U+FFFD. None when
+/// `text` is not an object (an array would read as a struct's fields in
+/// order), or names `frame_type` twice (main-schema-15 §11.3).
+fn frame_type<T: Copy>(text: &str, table: &[(&str, T)]) -> Option<(Named<T>, bool)> {
     if !text.starts_with('{') {
         return None;
     }
     let head: FrameHead = serde_json::from_str(text).ok()?;
     let name = head
         .frame_type
-        .and_then(|r| serde_json::from_str::<String>(r.get()).ok());
-    let replaced = name.as_deref().is_some_and(|n| n.contains('\u{FFFD}'));
-    let name = match name {
-        Some(n) => match FRAME_TYPES.iter().find(|(d, _)| *d == n) {
-            Some(&(_, t)) => Named::Draft(t),
-            None => Named::Extension(n),
-        },
-        None => Named::Extension("?".to_string()),
-    };
+        .and_then(|r| serde_json::from_str::<String>(r.get()).ok())
+        .unwrap_or_else(|| "?".to_string());
+    let replaced = name.contains('\u{FFFD}');
+    Some((named(table, name), replaced))
+}
+
+/// Decodes one frame in two stages (spec §5.8), and sizes it (spec §5.9).
+fn frame(text: &str) -> Option<Frame> {
+    let (name, replaced) = frame_type(text, &FRAME_TYPES)?;
     let field = |raw: &Option<RawInfo>| raw.as_ref().and_then(|r| r.length).map(|n| n.0);
     let (size, stream, crypto_no_length) = match name {
         Named::Draft(FrameType::Stream) => {
@@ -473,6 +588,57 @@ impl Candidates {
     }
 }
 
+/// An $HTTP3Frame (h3-events-14 §4.2, Figure 12), decoded in two stages
+/// like a QUIC frame: its type, length and whether the type name holds
+/// U+FFFD. None when it is not an object or its `raw` does not match
+/// RawInfo.
+struct H3Elem(Option<(Named<H3FrameType>, Option<u64>, bool)>);
+
+impl<'de> Deserialize<'de> for H3Elem {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let raw = Box::<RawValue>::deserialize(d)?;
+        let decode = |text: &str| {
+            let (name, replaced) = frame_type(text, &H3_FRAME_TYPES)?;
+            let r: RawField = serde_json::from_str(text).ok()?;
+            Some((name, r.raw.as_ref().and_then(RawInfo::length), replaced))
+        };
+        Ok(H3Elem(decode(raw.get())))
+    }
+}
+
+/// HTTP3FrameCreated (h3-events-14 §3.5, Figure 6) and HTTP3FrameParsed
+/// (§3.6, Figure 7).
+#[derive(Deserialize)]
+struct H3Data {
+    stream_id: Uint64,
+    frame: H3Elem,
+    /// Set when the event was decoded lossily (see `congestion::each`).
+    #[serde(skip)]
+    lossy: bool,
+}
+
+impl Decoded for H3Data {
+    fn decoded_lossily(&mut self) {
+        self.lossy = true;
+    }
+}
+
+/// HTTP3StreamTypeSet (h3-events-14 §3.3, Figure 4): the fields read here.
+#[derive(Deserialize)]
+struct StreamTypeData {
+    stream_id: Uint64,
+    stream_type: String,
+    /// Set when the event was decoded lossily (see `congestion::each`).
+    #[serde(skip)]
+    lossy: bool,
+}
+
+impl Decoded for StreamTypeData {
+    fn decoded_lossily(&mut self) {
+        self.lossy = true;
+    }
+}
+
 /// Extension type names, each stored once.
 #[derive(Default)]
 struct Extensions {
@@ -489,6 +655,14 @@ impl Extensions {
         self.names.push(name.clone());
         self.ids.insert(name, id);
         id
+    }
+
+    /// The type `n` names: a draft type, or `extension` of its name's id.
+    fn resolve<T>(&mut self, n: Named<T>, extension: fn(u32) -> T) -> T {
+        match n {
+            Named::Draft(t) => t,
+            Named::Extension(name) => extension(self.id(name)),
+        }
     }
 }
 
@@ -532,7 +706,7 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
     let ix = &trace.events;
     let base = filter::group_start(ix, Some(group)).unwrap_or(0.0);
     let kinds: Vec<Option<Kind>> = ix.names.iter().map(|n| kind_of(n, direction)).collect();
-    let mut rows: [Vec<u32>; 2] = Default::default();
+    let mut rows: [Vec<u32>; 4] = Default::default();
     let mut wire = Wire::default();
     for row in 0..ix.len() {
         if ix.group[row] != group {
@@ -574,10 +748,8 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
             // Only a packet with a packet number space (quic-events-14 §8.7)
             // holds frames.
             let space = PacketNumberSpace::of_packet_type(&h.packet_type);
-            let packet_type = match PACKET_TYPES.iter().find(|(n, _)| *n == h.packet_type) {
-                Some(&(_, t)) => t,
-                None => PacketType::Extension(ext.id(h.packet_type)),
-            };
+            let packet_type =
+                ext.resolve(named(&PACKET_TYPES, h.packet_type), PacketType::Extension);
             let raw = d.raw.unwrap_or_default();
             let length = raw.length();
             if length.is_none() {
@@ -654,10 +826,7 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
         if f.crypto_no_length {
             w.add(WarningKind::CryptoNoLength, offset_of(row));
         }
-        let frame_type = match f.name {
-            Named::Draft(t) => t,
-            Named::Extension(n) => FrameType::Extension(ext.id(n)),
-        };
+        let frame_type = ext.resolve(f.name, FrameType::Extension);
         let index = wire.frames.len() as u32;
         if let Some((stream_id, offset, length, fin)) = f.stream {
             wire.streams.push(StreamPart {
@@ -680,6 +849,33 @@ pub fn derive(file: &LoadedFile, trace: &Trace, group: u32, direction: Direction
     for (i, p) in (0..).zip(&mut wire.packets) {
         p.frames = first(i)..first(i + 1);
     }
+
+    // HTTP/3 frames (h3-events-14 §3.5, §3.6) and stream types (§3.3).
+    let h3_rows = &rows[Kind::H3 as usize];
+    wire.has_h3 = !h3_rows.is_empty();
+    each::<H3Data>(file, trace, h3_rows, true, |row, p| match p {
+        Parsed::Ok(H3Data {
+            stream_id,
+            frame: H3Elem(Some((name, length, replaced))),
+            lossy,
+        }) if !(lossy && replaced) => wire.h3.push(H3Frame {
+            row,
+            stream_id: stream_id.0,
+            frame_type: ext.resolve(name, H3FrameType::Extension),
+            length,
+        }),
+        Parsed::NoData => {}
+        _ => w.add(WarningKind::MalformedEventData, offset_of(row)),
+    });
+    let types_rows = &rows[Kind::StreamType as usize];
+    each::<StreamTypeData>(file, trace, types_rows, true, |row, p| match p {
+        Parsed::Ok(d) if !(d.lossy && d.stream_type.contains('\u{FFFD}')) => {
+            let t = ext.resolve(named(&STREAM_TYPES, d.stream_type), StreamType::Extension);
+            wire.stream_types.entry(d.stream_id.0).or_insert(t);
+        }
+        Parsed::NoData => {}
+        _ => w.add(WarningKind::MalformedEventData, offset_of(row)),
+    });
     wire.extensions = ext.names;
     wire
 }
@@ -1295,5 +1491,191 @@ mod tests {
         assert_eq!(w.warnings.count(WarningKind::FramesUnattached), 4);
         assert_eq!(w.warnings.count(WarningKind::MalformedEventData), 3);
         assert_eq!(w.warnings.total(), 9, "{:?}", w.warnings);
+    }
+
+    /// An HTTP/3 frame event at time `t` on `stream` with this `frame`.
+    fn h3(t: f64, name: &str, stream: u64, frame: &str) -> String {
+        ev(
+            t,
+            &format!("http3:{name}"),
+            &format!(r#"{{"stream_id": {stream}, "frame": {frame}}}"#),
+        )
+    }
+
+    fn stream_type(stream: u64, ty: &str) -> String {
+        ev(
+            0.5,
+            "http3:stream_type_set",
+            &format!(r#"{{"stream_id": {stream}, "stream_type": "{ty}"}}"#),
+        )
+    }
+
+    #[test]
+    fn http3_frames_are_read_for_their_direction() {
+        let f = file(&[
+            &h3(
+                1.0,
+                "frame_created",
+                0,
+                r#"{"frame_type": "headers", "raw": {"length": 30}}"#,
+            ),
+            &h3(
+                1.1,
+                "frame_created",
+                0,
+                r#"{"frame_type": "data", "raw": {"length": "1000"}}"#,
+            ),
+            &h3(
+                1.2,
+                "frame_created",
+                4,
+                r#"{"frame_type": "data", "raw": {"data": "0003616263"}}"#,
+            ),
+            &h3(1.3, "frame_created", 4, r#"{"frame_type": "data"}"#),
+            &h3(
+                1.4,
+                "frame_created",
+                2,
+                r#"{"frame_type": "x:custom", "raw": {"length": 7}}"#,
+            ),
+            &h3(
+                1.5,
+                "frame_created",
+                2,
+                r#"{"frame_type": "unknown", "frame_type_bytes": 33, "raw": {"length": 3}}"#,
+            ),
+            &h3(
+                2.0,
+                "frame_parsed",
+                3,
+                r#"{"frame_type": "settings", "raw": {"length": 9}}"#,
+            ),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        assert!(w.has_h3);
+        let got: Vec<_> =
+            w.h3.iter()
+                .map(|h| {
+                    (
+                        h.row,
+                        h.stream_id,
+                        h.frame_type.name(&w.extensions),
+                        h.length,
+                    )
+                })
+                .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 0, "headers", Some(30)),
+                (1, 0, "data", Some(1000)),
+                // main-schema-15 §11.4: derived from raw.data.
+                (2, 4, "data", Some(5)),
+                (3, 4, "data", None),
+                (4, 2, "x:custom", Some(7)),
+                (5, 2, "unknown", Some(3)),
+            ]
+        );
+        assert_eq!(w.h3[4].frame_type, H3FrameType::Extension(0));
+        let w = wire(&f, Direction::Received);
+        assert!(w.has_h3);
+        assert_eq!(w.h3.len(), 1);
+        assert_eq!(w.h3[0].frame_type, H3FrameType::Settings);
+        assert!(w.warnings.is_empty(), "{:?}", w.warnings);
+        // No HTTP/3 frame event in this direction: no h3 row (spec §6.6).
+        let f = file(&[&h3(1.0, "frame_parsed", 0, r#"{"frame_type": "data"}"#)]);
+        assert!(!wire(&f, Direction::Sent).has_h3);
+    }
+
+    #[test]
+    fn stream_types_come_from_stream_type_set() {
+        // h3-events-14 §3.3, Figure 4.
+        let f = file(&[
+            &stream_type(0, "request"),
+            &stream_type(2, "control"),
+            &stream_type(6, "push"),
+            &stream_type(10, "qpack_encode"),
+            &stream_type(14, "qpack_decode"),
+            &stream_type(18, "reserved"),
+            &stream_type(22, "unknown"),
+            &stream_type(26, "x:webtransport"),
+            // The first one for a stream wins.
+            &stream_type(2, "push"),
+            r#"{"time": 1, "name": "http3:stream_type_set", "group_id": "b", "data": {"stream_id": 30, "stream_type": "control"}}"#,
+        ]);
+        let w = wire(&f, Direction::Received);
+        let mut types: Vec<_> = w.stream_types.iter().map(|(&id, &t)| (id, t)).collect();
+        types.sort_by_key(|&(id, _)| id);
+        use StreamType::*;
+        assert_eq!(
+            types,
+            vec![
+                (0, Request),
+                (2, Control),
+                (6, Push),
+                (10, QpackEncode),
+                (14, QpackDecode),
+                (18, Reserved),
+                (22, Unknown),
+                (26, Extension(0)),
+            ]
+        );
+        assert_eq!(w.extensions, vec!["x:webtransport"]);
+        assert!(!w.has_h3);
+        assert!(w.warnings.is_empty(), "{:?}", w.warnings);
+    }
+
+    #[test]
+    fn bad_http3_events_are_skipped_with_a_warning() {
+        let f = file(&[
+            &ev(1.0, "http3:frame_created", r#"{"stream_id": 0}"#),
+            &ev(
+                1.0,
+                "http3:frame_created",
+                r#"{"stream_id": 0, "frame": null}"#,
+            ),
+            &ev(
+                1.0,
+                "http3:frame_created",
+                r#"{"stream_id": 0, "frame": 5}"#,
+            ),
+            &ev(
+                1.0,
+                "http3:frame_created",
+                r#"{"stream_id": "x", "frame": {"frame_type": "data"}}"#,
+            ),
+            &h3(
+                1.0,
+                "frame_created",
+                0,
+                r#"{"frame_type": "data", "raw": null}"#,
+            ),
+            &h3(
+                1.0,
+                "frame_created",
+                0,
+                r#"{"frame_type": "data", "frame_type": "data"}"#,
+            ),
+            &h3(1.0, "frame_created", 0, r#"{"frame_type": "d@@"}"#),
+            &ev(
+                1.0,
+                "http3:stream_type_set",
+                r#"{"stream_id": 2, "stream_type": null}"#,
+            ),
+            &ev(1.0, "http3:stream_type_set", r#"{"stream_id": 2}"#),
+            &stream_type(2, "c@@"),
+            // Bad bytes in a part not read here are fine.
+            &h3(
+                1.0,
+                "frame_created",
+                0,
+                r#"{"frame_type": "data", "x": "@@"}"#,
+            ),
+        ]);
+        let w = wire(&f, Direction::Sent);
+        assert_eq!(w.warnings.count(WarningKind::MalformedEventData), 10);
+        assert_eq!(w.warnings.total(), 10);
+        assert_eq!(w.h3.len(), 1);
+        assert!(w.stream_types.is_empty());
     }
 }
