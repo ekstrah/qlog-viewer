@@ -903,4 +903,41 @@ mod tests {
         // Dragging the bar is not a box zoom.
         assert_eq!(range(&ctx), Some(opening(m.total)));
     }
+
+    #[test]
+    fn the_wheel_zooms_the_view_over_a_scrolling_waterfall() {
+        let frames: Vec<(u64, u64, Option<u64>)> = (0..100).map(|i| (4 * i, 0, Some(10))).collect();
+        let m = multiplex(&frames);
+        let (ctx, f) = opened(&m);
+        let wf = waterfall(&f);
+        // Scroll the rows down with the bar, to the end.
+        let bar = pos2(wf.right() - 3.0, wf.top() + 10.0);
+        let end = bar + vec2(0.0, wf.height());
+        for events in [
+            vec![moved(bar), button(bar, true, false)],
+            vec![moved(end)],
+            vec![button(end, false, false)],
+            vec![],
+        ] {
+            run(&ctx, &m, events);
+        }
+        let at = pos2(f.x(500.0), wf.top() + ROW / 2.0);
+        let row = |ctx: &egui::Context| {
+            let top = run(ctx, &m, vec![moved(at)]).2.unwrap();
+            top.lines().next().unwrap().to_owned()
+        };
+        let before = row(&ctx);
+        assert_ne!(before, "stream 0");
+        let (lo0, hi0) = range(&ctx).unwrap();
+        // The wheel up would scroll the rows back up, if they took it.
+        for _ in 0..2 {
+            run(&ctx, &m, vec![moved(at), wheel(300.0)]);
+        }
+        for _ in 0..5 {
+            run(&ctx, &m, vec![moved(at)]);
+        }
+        let (lo, hi) = range(&ctx).unwrap();
+        assert!(hi - lo < (hi0 - lo0) * 0.9, "{lo} {hi}");
+        assert_eq!(row(&ctx), before);
+    }
 }
