@@ -2733,6 +2733,89 @@ mod tests {
         assert!(!texts.iter().any(|(t, _)| t.starts_with("[wire]")));
     }
 
+    #[test]
+    fn the_packets_warnings_show_under_their_scope() {
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![edge("http3.qlog")]);
+        app.direction = Direction::Received;
+        let key = app.wire_key().unwrap();
+        // An HTTP/3 frame without a length.
+        assert!(!ready_wire(&mut app, &ctx, key).packets.warnings.is_empty());
+        let mut full = ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| app.warnings_ui(ui));
+        });
+        full.textures_delta.clear();
+        let texts = drawn_texts(&full);
+        assert!(
+            texts.iter().any(|(t, _)| t.starts_with("[packets]")),
+            "no [packets] in {texts:?}"
+        );
+    }
+
+    #[test]
+    fn the_zoomed_range_is_kept_per_direction_and_across_closing_another_file() {
+        let ctx = egui::Context::default();
+        let mut app = loaded(&ctx, vec![edge("lengths.qlog"), edge("http3.qlog")]);
+        app.focus(1);
+        app.tab = Tab::Packets;
+        let sel = app.selection.unwrap();
+        let range = |app: &App, direction| -> Option<(f64, f64)> {
+            let id = egui::Id::unique((
+                "qlog-viewer wire range",
+                &app.files[sel.file.min(app.files.len() - 1)].key,
+                sel.trace,
+                sel.group.unwrap(),
+                direction,
+            ))
+            .with("packets");
+            ctx.data(|d| d.get_temp(id))
+        };
+        let show = |app: &mut App, events: Vec<egui::Event>| {
+            let key = app.wire_key().unwrap();
+            ready_wire(app, &ctx, key);
+            wire_frame(app, &ctx, events);
+        };
+        show(&mut app, vec![]);
+        show(&mut app, vec![]);
+        let (rect, _) = app.view_rect.expect("the view is shown");
+        let rows = crate::bytes_view::rows(rect);
+        let at = egui::pos2(rows.center().x, rows.top() + packets_view::ROW / 2.0);
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        };
+        let opening = range(&app, Direction::Sent).unwrap();
+        for _ in 0..3 {
+            show(&mut app, vec![egui::Event::PointerMoved(at), wheel.clone()]);
+        }
+        show(&mut app, vec![]);
+        let zoomed = range(&app, Direction::Sent).unwrap();
+        assert!(
+            zoomed.1 - zoomed.0 < (opening.1 - opening.0) * 0.9,
+            "{zoomed:?}"
+        );
+        // The other direction opens on its own range, not on this one.
+        app.direction = Direction::Received;
+        show(&mut app, vec![]);
+        show(&mut app, vec![]);
+        let received = range(&app, Direction::Received).unwrap();
+        assert_ne!(received, zoomed);
+        assert_eq!(range(&app, Direction::Sent), Some(zoomed));
+        // Back: the zoomed range is kept, and so it is when another file
+        // closes and this one changes its index.
+        app.direction = Direction::Sent;
+        show(&mut app, vec![]);
+        assert_eq!(range(&app, Direction::Sent), Some(zoomed));
+        app.close_file(0);
+        app.focus(0);
+        show(&mut app, vec![]);
+        show(&mut app, vec![]);
+        assert_eq!(range(&app, Direction::Sent), Some(zoomed));
+    }
+
     /// One frame with the detail panel and the central panel in an 800 ×
     /// 600 window, 0.1 s after the last, then any export.
     fn wire_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
