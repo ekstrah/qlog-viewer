@@ -481,6 +481,17 @@ mod tests {
         // its line, which would stand at the view's edge.
         let l = layout(&p, &frame(50.0, 300.0));
         assert!(!l.shapes.iter().any(|s| matches!(s, Shape::Path(_))));
+        let lines: Vec<f32> = l
+            .shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::LineSegment { points, stroke } if stroke.color == Color32::BLACK => {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, [160.0]);
     }
 
     #[test]
