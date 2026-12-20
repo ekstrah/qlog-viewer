@@ -6,13 +6,13 @@
 //! Each row is one row of [`crate::bytes_view`], so a frame costs O(W log n)
 //! for a view W points wide, whatever the number of packets and frames.
 
-use egui::{Color32, Rangef, Rect, Shape, Stroke, pos2};
+use egui::{Color32, Id, LayerId, Order, Rangef, Rect, Shape, Stroke, pos2};
 use qlog_core::packetization::{FrameBar, FrameKind, H3Bar, PacketBar, Packetization};
 use qlog_core::wire::{AEAD_TAG, FRAME_TYPES, H3_FRAME_TYPES, H3FrameType, PacketType};
 
 use crate::bytes_view::{
-    Column, EXTENSION, Frame, Hit, Layout, PALETTE, UNACCOUNTED, axis, count, darker, lighter, row,
-    stream_color,
+    self, Column, EXTENSION, Frame, Hit, Layout, PALETTE, UNACCOUNTED, View, axis, count, darker,
+    lighter, opening, row, stream_color,
 };
 
 /// The height of one row, in points.
@@ -289,6 +289,35 @@ pub fn readout(p: &Packetization, item: Item) -> String {
         }
     }
     out.join("\n")
+}
+
+/// The layer the view paints on (spec §7). Export reads it back (spec §8).
+pub fn layer() -> LayerId {
+    LayerId::new(Order::Background, Id::unique("qlog-viewer packets view"))
+}
+
+/// Draws the view in the space left in `ui`, on [`layer`], under `title`.
+/// The range shown is kept under `id`. The hover readout shows only when
+/// `hover` is true. Returns the rect the view covers, the event row a click
+/// picked, and the hover readout shown, if any.
+pub fn show(
+    ui: &mut egui::Ui,
+    p: &Packetization,
+    id: Id,
+    title: &str,
+    hover: bool,
+) -> (Rect, Option<u32>, Option<String>) {
+    let view = View {
+        layer: layer(),
+        id,
+        open: opening(p.total),
+        title,
+        unit: "bytes",
+        hover,
+    };
+    let body = |_: &mut egui::Ui, f: &Frame| layout(p, f);
+    let (rect, picked, shown) = bytes_view::show(ui, &view, body, |item| readout(p, item));
+    (rect, picked.and_then(|item| event(p, item)), shown)
 }
 
 #[cfg(test)]
@@ -746,5 +775,66 @@ mod tests {
         };
         let l = layout(&p, &short);
         assert!(l.hits.iter().all(|h| h.rect.bottom() <= 30.0));
+    }
+
+    #[test]
+    fn the_view_paints_its_rows_on_its_own_layer_and_a_click_picks_an_event() {
+        let p = two();
+        let ctx = egui::Context::default();
+        let id = Id::unique("packets view test");
+        let frame_at = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                events,
+                ..Default::default()
+            };
+            let mut got = (Rect::NOTHING, None, None);
+            let mut svg = String::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    got = show(ui, &p, id, "server · received", true);
+                });
+                let shapes = ui.ctx().graphics(|g| {
+                    g.get(layer())
+                        .map(|l| l.all_entries().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default()
+                });
+                svg = crate::export::svg(&shapes, got.0);
+            });
+            out.textures_delta.clear();
+            (got, svg)
+        };
+        let ((rect, ..), _) = frame_at(vec![]);
+        let (_, svg) = frame_at(vec![]);
+        for text in [
+            ">server · received</tspan>",
+            ">packets</tspan>",
+            ">frames</tspan>",
+            ">HTTP/3</tspan>",
+            ">bytes</tspan>",
+        ] {
+            assert!(svg.contains(text), "no {text}");
+        }
+        assert_eq!(ctx.data(|d| d.get_temp(id)), Some((0.0, 306.0)));
+        let f = Frame {
+            rect: crate::bytes_view::rows(rect),
+            ..frame(0.0, 306.0)
+        };
+        // Over the ACK in the frames row: its readout, then a click picks
+        // its event.
+        let at = pos2(f.x(225.0), f.rect.top() + ROW + GAP + ROW / 2.0);
+        let moved = egui::Event::PointerMoved(at);
+        let ((_, _, text), _) = frame_at(vec![moved.clone()]);
+        assert_eq!(text.as_deref(), Some("ack\n[220, 230) 10 bytes\nin 1RTT 7"));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let ((_, down, _), _) = frame_at(vec![moved.clone(), button(true)]);
+        let ((_, up, _), _) = frame_at(vec![moved, button(false)]);
+        assert_eq!(down.or(up), Some(3));
     }
 }

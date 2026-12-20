@@ -22,8 +22,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use egui::{
-    Align2, Color32, Id, LayerId, Order, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
-    TextStyle, UiBuilder, pos2, vec2,
+    Align2, Color32, Id, LayerId, Order, PointerButton, Pos2, Rangef, Rect, Response, Sense, Shape,
+    Stroke, TextStyle, UiBuilder, Vec2, pos2, vec2,
 };
 use qlog_core::sequence::{Arrow, ArrowKind, Diagram, Endpoint, Mark, Packet};
 
@@ -1082,7 +1082,7 @@ pub fn show(
             let id = data_key(d);
             let resp = ui.interact(area, id, Sense::click_and_drag());
             let range = ui.ctx().data(|m| m.get_temp(id)).unwrap_or(open);
-            let range = navigate(ui, &resp, area, range, open);
+            let range = navigate(ui, &resp, (area, Axis::Y), range, (open, MIN_WIDTH));
             ui.ctx().data_mut(|m| m.insert_temp(id, range));
             let small = TextStyle::Small.resolve(ui.style());
             let body = TextStyle::Body.resolve(ui.style());
@@ -1118,14 +1118,7 @@ pub fn show(
                 let at = pos2(rect.center().x, mid);
                 painter.text(at, Align2::CENTER_CENTER, "one-sided", body, fg);
             }
-            let band = ui.ctx().data(|m| m.get_temp::<f32>(id.with("box")));
-            let dragging = resp.dragged_by(PointerButton::Primary);
-            if let (true, Some(y0), Some(p)) =
-                (dragging, band, ui.input(|i| i.pointer.latest_pos()))
-            {
-                let y0 = y0.clamp(area.top(), area.bottom());
-                let y = p.y.clamp(area.top(), area.bottom());
-                let r = Rect::from_x_y_ranges(area.x_range(), y0.min(y)..=y0.max(y));
+            if let Some(r) = zoom_band(ui, &resp, area, Axis::Y) {
                 painter.rect_filled(r, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.3));
             }
             // The second click of a double-click resets the view instead.
@@ -1161,19 +1154,68 @@ pub fn show(
     (rect, picked, shown)
 }
 
-/// Navigation, as the congestion view (spec §6.3) but on time only:
-/// left-drag zooms to the dragged band, Shift+left-drag moves the view, the
-/// wheel, Ctrl/Cmd+wheel and pinch zoom around the pointer, a double-click
-/// goes back to the opening view, and the range stays inside it.
-fn navigate(
+/// The axis a view zooms and moves along: time runs down the sequence
+/// diagram, and bytes run across the Streams and Packets views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Axis {
+    X,
+    Y,
+}
+
+impl Axis {
+    /// The part of `v` along the axis.
+    fn of(self, v: Vec2) -> f32 {
+        match self {
+            Axis::X => v.x,
+            Axis::Y => v.y,
+        }
+    }
+
+    /// The extent of `r` along the axis.
+    fn span(self, r: Rect) -> Rangef {
+        match self {
+            Axis::X => r.x_range(),
+            Axis::Y => r.y_range(),
+        }
+    }
+
+    /// The part of `r` from `a` to `b` along the axis, across all of it.
+    fn band(self, r: Rect, a: f32, b: f32) -> Rect {
+        let along = Rangef::new(a.min(b), a.max(b));
+        match self {
+            Axis::X => Rect::from_x_y_ranges(along, r.y_range()),
+            Axis::Y => Rect::from_x_y_ranges(r.x_range(), along),
+        }
+    }
+}
+
+/// The box-zoom band of a drag under way on `resp`: from where it started to
+/// the pointer, inside `area`, across it.
+pub(crate) fn zoom_band(ui: &egui::Ui, resp: &Response, area: Rect, axis: Axis) -> Option<Rect> {
+    let start = ui.ctx().data(|m| m.get_temp::<f32>(resp.id.with("box")))?;
+    let p = ui.input(|i| i.pointer.latest_pos())?;
+    if !resp.dragged_by(PointerButton::Primary) {
+        return None;
+    }
+    let span = axis.span(area);
+    Some(axis.band(area, span.clamp(start), span.clamp(axis.of(p.to_vec2()))))
+}
+
+/// Navigation, as the congestion view (spec §6.3) but along one `axis` of
+/// `area`: left-drag zooms to the dragged band, Shift+left-drag moves the
+/// view, the wheel, Ctrl/Cmd+wheel and pinch zoom around the pointer, a
+/// double-click goes back to the opening view `open`, and the range stays
+/// inside it, no narrower than `floor` (see [`zoom_range`]).
+pub(crate) fn navigate(
     ui: &egui::Ui,
     resp: &Response,
-    area: Rect,
+    (area, axis): (Rect, Axis),
     (mut lo, mut hi): (f64, f64),
-    open: (f64, f64),
+    (open, floor): ((f64, f64), f64),
 ) -> (f64, f64) {
     let band = resp.id.with("box");
-    if area.height() <= 0.0 {
+    let span = axis.span(area);
+    if span.span() <= 0.0 {
         // Nothing to zoom or move in, and no band to keep.
         ui.ctx().data_mut(|m| m.remove::<f32>(band));
         return clamp_range(lo, hi, open.0, open.1);
@@ -1181,30 +1223,31 @@ fn navigate(
     if resp.double_clicked() {
         return open;
     }
-    let per_point = (hi - lo) / f64::from(area.height());
-    let (lo0, top) = (lo, area.top());
-    let at = move |y: f32| lo0 + f64::from(y - top) * per_point;
+    let per_point = (hi - lo) / f64::from(span.span());
+    let (lo0, start) = (lo, span.min);
+    let at = move |v: f32| lo0 + f64::from(v - start) * per_point;
+    let along = |p: Pos2| axis.of(p.to_vec2());
     let shift = ui.input(|i| i.modifiers.shift);
     let mut changed = false;
     if resp.drag_started_by(PointerButton::Primary)
         && !shift
         && let Some(p) = ui.input(|i| i.pointer.press_origin())
     {
-        ui.ctx().data_mut(|m| m.insert_temp(band, p.y));
+        ui.ctx().data_mut(|m| m.insert_temp(band, along(p)));
     }
     if resp.drag_stopped_by(PointerButton::Primary) {
-        let y0 = ui.ctx().data_mut(|m| m.remove_temp::<f32>(band));
+        let v0 = ui.ctx().data_mut(|m| m.remove_temp::<f32>(band));
         // The view may have moved or shrunk since the drag started.
-        let y0 = y0.map(|y0| y0.clamp(area.top(), area.bottom()));
-        let y = ui
+        let v0 = v0.map(|v0| span.clamp(v0));
+        let v = ui
             .input(|i| i.pointer.latest_pos())
-            .map(|p| p.y.clamp(area.top(), area.bottom()));
+            .map(|p| span.clamp(along(p)));
         // Shift pressed by the frame the button comes up cancels it too.
         if !shift
-            && let (Some(y0), Some(y)) = (y0, y)
-            && (y - y0).abs() >= 4.0
+            && let (Some(v0), Some(v)) = (v0, v)
+            && (v - v0).abs() >= 4.0
         {
-            (lo, hi) = (at(y0.min(y)), at(y0.max(y)));
+            (lo, hi) = (at(v0.min(v)), at(v0.max(v)));
             changed = true;
         }
     } else if !resp.dragged_by(PointerButton::Primary) {
@@ -1214,7 +1257,7 @@ fn navigate(
     } else if shift {
         // Shift pressed during a box zoom turns it into a move.
         ui.ctx().data_mut(|m| m.remove::<f32>(band));
-        let d = f64::from(resp.drag_delta().y) * per_point;
+        let d = f64::from(axis.of(resp.drag_delta())) * per_point;
         (lo, hi) = (lo - d, hi - d);
         changed = true;
     }
@@ -1222,7 +1265,7 @@ fn navigate(
     let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
     let f = (f64::from(scroll) * WHEEL_ZOOM_SPEED).exp() * f64::from(zoom);
     if let (true, Some(p)) = (f != 1.0, resp.hover_pos()) {
-        let c = at(p.y);
+        let c = at(along(p));
         (lo, hi) = (c - (c - lo) / f, c + (hi - c) / f);
         changed = true;
     }
@@ -1231,7 +1274,7 @@ fn navigate(
     }
     // No narrower than the floor, inside the opening view, so that a deep
     // zoom never ends on one value.
-    zoom_range(lo, hi, open.0, open.1, MIN_WIDTH)
+    zoom_range(lo, hi, open.0, open.1, floor)
 }
 
 #[cfg(test)]

@@ -7,11 +7,16 @@
 //! a galloping search and a [`Dominant`] query per column (spec §7): O(W log
 //! n) for a view W points wide, whatever the number of bars.
 
-use egui::{Color32, Pos2, Rangef, Rect, Shape, Stroke};
+use egui::{
+    Align2, Color32, Id, LayerId, Pos2, Rangef, Rect, Sense, Shape, Stroke, TextStyle, UiBuilder,
+    pos2,
+};
 use qlog_core::lod::Dominant;
 
-use crate::congestion_view::{X_MARGIN, bytes_label, trimmed};
-use crate::sequence_view::{CLICK_RADIUS, MIN_SPACING, gallop, nice_step};
+use crate::congestion_view::{X_MARGIN, bytes_label, claim, trimmed};
+use crate::sequence_view::{
+    Axis, CLICK_RADIUS, MIN_SPACING, gallop, navigate, nice_step, zoom_band,
+};
 
 /// The width of one column of a dense row, in points: below one bar per
 /// column, bars would be under 2 points apart (spec §7).
@@ -24,6 +29,15 @@ pub const FLOOR: f64 = 1.0;
 /// The fewest points between two axis lines: room for a label such as
 /// "999.5 kB".
 const AXIS_SPACING: f32 = 80.0;
+
+/// The width of the row labels left of the rows, in points.
+const GUTTER: f32 = 70.0;
+
+/// The height of the title line, in points.
+const TITLE: f32 = 20.0;
+
+/// The height of the axis labels under the title, in points.
+const AXIS_LABELS: f32 = 16.0;
 
 /// Twelve colours, mid-tone, so each stands out on egui's dark and light
 /// panels alike. Grey is left out: it is for bytes no size accounts for and
@@ -281,6 +295,109 @@ pub fn row<T, K: Copy + Eq>(
         out.push((Rect::from_x_y_ranges(x0..=x1, band), mid, Some(column)));
     }
     out
+}
+
+/// The rows' area of a view that covers `rect`: right of the row labels
+/// and under the title and axis labels; empty, never inverted, in a view too
+/// small for them.
+pub(crate) fn rows(rect: Rect) -> Rect {
+    let left = (rect.left() + GUTTER).min(rect.right());
+    let top = (rect.top() + TITLE + AXIS_LABELS).min(rect.bottom());
+    Rect::from_min_max(pos2(left, top), rect.max)
+}
+
+/// What [`show`] draws a byte view with, besides its layout.
+pub(crate) struct View<'a> {
+    /// The layer the view paints on (spec §7). Export reads it back (spec §8).
+    pub layer: LayerId,
+    /// Where the range shown is kept, in egui's memory.
+    pub id: Id,
+    /// The range the view opens on (see [`opening`]).
+    pub open: (f64, f64),
+    /// The line above the axis.
+    pub title: &'a str,
+    /// The axis's unit, left of its labels.
+    pub unit: &'a str,
+    /// Whether the hover readout may show: the app turns it off while an
+    /// export is pending, so a PNG screenshot never has it.
+    pub hover: bool,
+}
+
+/// Draws a byte view in the space left in `ui`, on its own layer: the title,
+/// the axis labels and unit, the row labels, and what `body` lays out in the
+/// rows' frame. `body` gets the view's `Ui` too, for widgets of its own over
+/// the rows; they are drawn on top of the layout.
+///
+/// Navigation is the sequence view's, along x (spec §6.3): box zoom,
+/// Shift-drag pan, wheel and pinch zoom around the pointer, double-click
+/// reset, every change through `zoom_range` with a floor of [`FLOOR`]. A
+/// click picks the nearest hit; the hover readout, `readout` of the hit
+/// under the pointer, shows as a tooltip (on its own layer, so export leaves
+/// it out) while no drag is under way. Returns the rect the view covers, the
+/// item a click picked and the readout shown.
+pub(crate) fn show<T: Copy>(
+    ui: &mut egui::Ui,
+    v: &View<'_>,
+    body: impl FnOnce(&mut egui::Ui, &Frame) -> Layout<T>,
+    readout: impl Fn(T) -> String,
+) -> (Rect, Option<T>, Option<String>) {
+    let rect = ui.available_rect_before_wrap();
+    claim(ui.ctx(), v.layer, rect);
+    let (picked, shown) = ui
+        .scope_builder(UiBuilder::new().layer_id(v.layer).max_rect(rect), |ui| {
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, ui.visuals().panel_fill);
+            // The layout goes here, under whatever `body` adds.
+            let slot = painter.add(Shape::Noop);
+            let area = rows(rect);
+            let resp = ui.interact(area, v.id, Sense::click_and_drag());
+            let range = ui.ctx().data(|m| m.get_temp(v.id)).unwrap_or(v.open);
+            let range = navigate(ui, &resp, (area, Axis::X), range, (v.open, FLOOR));
+            ui.ctx().data_mut(|m| m.insert_temp(v.id, range));
+            let f = Frame {
+                rect: area,
+                lo: range.0,
+                hi: range.1,
+                fg: ui.visuals().text_color(),
+                bg: ui.visuals().panel_fill,
+            };
+            let mut lay = body(ui, &f);
+            painter.set(slot, Shape::Vec(std::mem::take(&mut lay.shapes)));
+            let small = TextStyle::Small.resolve(ui.style());
+            let axis_y = area.top() - AXIS_LABELS / 2.0;
+            for (x, text) in &lay.axis {
+                let at = pos2(*x, axis_y);
+                painter.text(at, Align2::CENTER_CENTER, text, small.clone(), f.fg);
+            }
+            let at = pos2(area.left() - 6.0, axis_y);
+            painter.text(at, Align2::RIGHT_CENTER, v.unit, small.clone(), f.fg);
+            for (y, text) in &lay.labels {
+                let at = pos2(area.left() - 6.0, *y);
+                painter.text(at, Align2::RIGHT_CENTER, text, small.clone(), f.fg);
+            }
+            let body_font = TextStyle::Body.resolve(ui.style());
+            let at = pos2(rect.left() + 4.0, rect.top() + TITLE / 2.0);
+            painter.text(at, Align2::LEFT_CENTER, v.title, body_font, f.fg);
+            if let Some(r) = zoom_band(ui, &resp, area, Axis::X) {
+                painter.rect_filled(r, 0.0, ui.visuals().selection.bg_fill.gamma_multiply(0.3));
+            }
+            // The second click of a double-click resets the view instead.
+            let picked = (resp.clicked() && !resp.double_clicked())
+                .then(|| resp.interact_pointer_pos())
+                .flatten()
+                .and_then(|p| nearest(&lay.hits, p));
+            let shown = resp
+                .hover_pos()
+                .filter(|_| v.hover && !resp.dragged() && !resp.drag_stopped())
+                .and_then(|p| nearest(&lay.hits, p))
+                .map(readout);
+            if let Some(text) = &shown {
+                resp.clone().on_hover_text_at_pointer(text.as_str());
+            }
+            (picked, shown)
+        })
+        .inner;
+    (rect, picked, shown)
 }
 
 #[cfg(test)]

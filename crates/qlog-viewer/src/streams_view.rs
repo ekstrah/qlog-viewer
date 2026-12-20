@@ -6,11 +6,13 @@
 //! the waterfall rows in view, so it costs O(W log n + H / [`ROW`]) for a
 //! view W by H points, whatever the number of frames and streams.
 
-use egui::{Rangef, Rect, Shape, pos2};
+use egui::containers::scroll_area::{ScrollBarVisibility, ScrollSource};
+use egui::{Id, LayerId, Order, Rangef, Rect, ScrollArea, Shape, UiBuilder, pos2};
 use qlog_core::streams::{Multiplex, StreamItem};
 
 use crate::bytes_view::{
-    Column, Frame, Hit, Layout, axis, bar_rect, count, darker, row, stream_color,
+    self, Column, Frame, Hit, Layout, View, axis, bar_rect, count, darker, opening, row,
+    stream_color,
 };
 
 /// The strip's height, in points.
@@ -189,6 +191,58 @@ pub fn readout(m: &Multiplex, item: Item) -> String {
         }
     }
     out.join("\n")
+}
+
+/// The layer the view paints on (spec §7). Export reads it back (spec §8).
+pub fn layer() -> LayerId {
+    LayerId::new(Order::Background, Id::unique("qlog-viewer streams view"))
+}
+
+/// Draws the view in the space left in `ui`, on [`layer`], under `title`.
+/// The range shown, and the waterfall's scroll position, are kept under
+/// `id`. The waterfall scrolls with its scroll bar; the wheel zooms, as
+/// everywhere in the view. The hover readout shows only when `hover` is
+/// true. Returns the rect the view covers, the event row a click picked,
+/// and the hover readout shown, if any.
+pub fn show(
+    ui: &mut egui::Ui,
+    m: &Multiplex,
+    id: Id,
+    title: &str,
+    hover: bool,
+) -> (Rect, Option<u32>, Option<String>) {
+    let view = View {
+        layer: layer(),
+        id,
+        open: opening(m.total),
+        title,
+        unit: if m.by_index { "frames" } else { "bytes" },
+        hover,
+    };
+    let body = |ui: &mut egui::Ui, f: &Frame| {
+        let area = waterfall(f);
+        let height = m.rows.len() as f32 * ROW;
+        let scroll = if area.height() > 0.0 {
+            let rows = ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                ScrollArea::vertical()
+                    .id_salt(id.with("waterfall"))
+                    .scroll_source(ScrollSource::SCROLL_BAR)
+                    .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                    .auto_shrink(false)
+                    .show_viewport(ui, |ui, viewport| {
+                        ui.set_min_height(height);
+                        viewport.min.y
+                    })
+                    .inner
+            });
+            rows.inner
+        } else {
+            0.0
+        };
+        layout(m, f, scroll)
+    };
+    let (rect, picked, shown) = bytes_view::show(ui, &view, body, |item| readout(m, item));
+    (rect, picked.and_then(|item| event(m, item)), shown)
 }
 
 #[cfg(test)]
@@ -563,5 +617,290 @@ mod tests {
         // An empty strip lays out its axis and label only.
         let empty = layout(&Multiplex::default(), &frame(0.0, 1.0), 0.0);
         assert!(empty.hits.is_empty() && empty.labels.len() == 1);
+    }
+
+    /// Where [`show`] keeps the tests' range.
+    fn id() -> Id {
+        Id::unique("streams view test")
+    }
+
+    /// One frame of the view of `m` in an 800 × 600 window, 0.1 s after the
+    /// last, with Shift held or not and the readout allowed or not.
+    fn run_with(
+        ctx: &egui::Context,
+        m: &Multiplex,
+        (shift, hover): (bool, bool),
+        events: Vec<egui::Event>,
+    ) -> (Rect, Option<u32>, Option<String>) {
+        let shift = egui::Event::ModifiersChanged(egui::Modifiers {
+            shift,
+            ..Default::default()
+        });
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            time: Some(ctx.input(|i| i.time) + 0.1),
+            events: std::iter::once(shift).chain(events).collect(),
+            ..Default::default()
+        };
+        let mut got = (Rect::NOTHING, None, None);
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                got = show(ui, m, id(), "client · sent", hover);
+            });
+        });
+        out.textures_delta.clear();
+        got
+    }
+
+    fn run(
+        ctx: &egui::Context,
+        m: &Multiplex,
+        events: Vec<egui::Event>,
+    ) -> (Rect, Option<u32>, Option<String>) {
+        run_with(ctx, m, (false, true), events)
+    }
+
+    /// The range shown, once the view has been drawn.
+    fn range(ctx: &egui::Context) -> Option<(f64, f64)> {
+        ctx.data(|d| d.get_temp(id()))
+    }
+
+    /// A context that has shown `m` twice, and the rows' frame at the
+    /// opening range.
+    fn opened(m: &Multiplex) -> (egui::Context, Frame) {
+        let ctx = egui::Context::default();
+        let (rect, ..) = run(&ctx, m, vec![]);
+        run(&ctx, m, vec![]);
+        let (lo, hi) = range(&ctx).unwrap();
+        let f = Frame {
+            rect: crate::bytes_view::rows(rect),
+            ..frame(lo, hi)
+        };
+        (ctx, f)
+    }
+
+    fn button(at: egui::Pos2, pressed: bool, shift: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn moved(at: egui::Pos2) -> egui::Event {
+        egui::Event::PointerMoved(at)
+    }
+
+    fn wheel(y: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// A drag from `from` to `to`, with Shift held or not.
+    fn drag(ctx: &egui::Context, m: &Multiplex, from: egui::Pos2, to: egui::Pos2, shift: bool) {
+        for events in [
+            vec![moved(from), button(from, true, shift)],
+            vec![moved(from + (to - from) * 0.5)],
+            vec![moved(to)],
+            vec![button(to, false, shift)],
+            vec![],
+        ] {
+            run_with(ctx, m, (shift, true), events);
+        }
+    }
+
+    /// A click at `at`: what it picked.
+    fn click(ctx: &egui::Context, m: &Multiplex, at: egui::Pos2) -> Option<u32> {
+        let mut got = None;
+        for events in [
+            vec![moved(at)],
+            vec![moved(at), button(at, true, false)],
+            vec![moved(at), button(at, false, false)],
+            vec![],
+        ] {
+            got = got.or(run(ctx, m, events).1);
+        }
+        got
+    }
+
+    /// One frame of the view, as SVG: its layer read back at the end of the
+    /// pass, as export does (spec §8).
+    fn painted(ctx: &egui::Context, m: &Multiplex) -> String {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut svg = String::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            let mut rect = Rect::NOTHING;
+            egui::CentralPanel::default().show(ui, |ui| {
+                rect = show(ui, m, id(), "client · sent", true).0;
+            });
+            let shapes = ui.ctx().graphics(|g| {
+                g.get(layer())
+                    .map(|l| l.all_entries().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default()
+            });
+            svg = crate::export::svg(&shapes, rect);
+        });
+        out.textures_delta.clear();
+        svg
+    }
+
+    #[test]
+    fn the_view_paints_on_its_own_layer_and_opens_on_the_total_plus_2_percent() {
+        let m = four();
+        let (ctx, _) = opened(&m);
+        assert_eq!(range(&ctx), Some((0.0, 306.0)));
+        let svg = painted(&ctx, &m);
+        for text in [
+            ">client · sent</tspan>",
+            ">bytes</tspan>",
+            ">frames</tspan>",
+            ">100 B</tspan>",
+            ">4</tspan>",
+        ] {
+            assert!(svg.contains(text), "no {text}");
+        }
+        // The strip's frames are on the layer: stream 4's colour.
+        let c = stream_color(4);
+        assert!(svg.contains(&format!("rgb({},{},{})", c.r(), c.g(), c.b())));
+    }
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer_down_to_one_byte_and_back_out() {
+        let m = four();
+        let (ctx, f) = opened(&m);
+        let at = f.rect.center();
+        let before = f.value(at.x);
+        for _ in 0..4 {
+            run(&ctx, &m, vec![moved(at), wheel(300.0)]);
+        }
+        let (lo, hi) = range(&ctx).unwrap();
+        assert!(hi - lo < 306.0 * 0.8, "{lo} {hi}");
+        // The byte under the pointer stays under it.
+        let now = Frame { lo, hi, ..f };
+        assert!((now.value(at.x) - before).abs() < 1e-6);
+        // Far in: never narrower than one byte.
+        for _ in 0..60 {
+            run(&ctx, &m, vec![moved(at), wheel(300.0)]);
+        }
+        let (lo, hi) = range(&ctx).unwrap();
+        assert!((hi - lo - 1.0).abs() < 1e-9, "{lo} {hi}");
+        // Far out: the opening range.
+        for _ in 0..10 {
+            run(&ctx, &m, vec![moved(at), wheel(-5000.0)]);
+        }
+        assert_eq!(range(&ctx), Some((0.0, 306.0)));
+    }
+
+    #[test]
+    fn a_drag_zooms_to_its_band_shift_drag_moves_and_a_double_click_resets() {
+        let m = four();
+        let (ctx, f) = opened(&m);
+        let y = f.rect.top() + 10.0;
+        let (a, b) = (pos2(f.x(50.0), y), pos2(f.x(150.0), y + 30.0));
+        drag(&ctx, &m, a, b, false);
+        let (lo, hi) = range(&ctx).unwrap();
+        assert!(
+            (lo - 50.0).abs() < 1e-3 && (hi - 150.0).abs() < 1e-3,
+            "{lo} {hi}"
+        );
+        // Shift+drag a tenth of the width right: 10 bytes earlier.
+        let dx = f.rect.width() / 10.0;
+        drag(&ctx, &m, a, a + vec2(dx, 0.0), true);
+        let (lo, hi) = range(&ctx).unwrap();
+        assert!(
+            (lo - 40.0).abs() < 1e-3 && (hi - 140.0).abs() < 1e-3,
+            "{lo} {hi}"
+        );
+        // Far right: stops at the start.
+        drag(&ctx, &m, a, a + vec2(5000.0, 0.0), true);
+        let (lo, hi) = range(&ctx).unwrap();
+        assert!(lo == 0.0 && (hi - 100.0).abs() < 1e-3, "{lo} {hi}");
+        let twice = vec![moved(a), button(a, true, false), button(a, false, false)];
+        run(&ctx, &m, twice.clone());
+        run(&ctx, &m, twice);
+        run(&ctx, &m, vec![]);
+        assert_eq!(range(&ctx), Some((0.0, 306.0)));
+    }
+
+    #[test]
+    fn a_click_picks_a_frames_event_and_a_row_picks_none() {
+        let m = four();
+        let (ctx, f) = opened(&m);
+        // Stream 4's frame, 100 to 150 bytes: event row 11.
+        let strip = pos2(f.x(125.0), f.rect.top() + 16.0);
+        assert_eq!(click(&ctx, &m, strip), Some(11));
+        // A waterfall row stands for a stream.
+        let wf = waterfall(&f);
+        assert_eq!(click(&ctx, &m, pos2(f.x(125.0), wf.top() + 24.0)), None);
+        // Clicking does not zoom.
+        assert_eq!(range(&ctx), Some((0.0, 306.0)));
+    }
+
+    #[test]
+    fn the_readout_shows_while_hovering_but_not_while_dragging_or_in_the_export() {
+        let m = four();
+        let (ctx, f) = opened(&m);
+        let strip = pos2(f.x(50.0), f.rect.top() + 16.0);
+        let (.., text) = run(&ctx, &m, vec![moved(strip)]);
+        assert_eq!(
+            text.as_deref(),
+            Some("stream 0\noffset 0, length 100\npacket 0 at 0.000 ms")
+        );
+        let row = pos2(f.x(10.0), waterfall(&f).top() + 24.0);
+        let (.., text) = run(&ctx, &m, vec![moved(row)]);
+        assert!(text.is_some_and(|t| t.starts_with("stream 4\nstrip bytes 100 – 150")));
+        // The layer export reads does not have it.
+        assert!(!painted(&ctx, &m).contains("offset"));
+        // Not while dragging, nor in the frame the drag ends.
+        run(&ctx, &m, vec![moved(strip), button(strip, true, false)]);
+        run(&ctx, &m, vec![moved(strip + vec2(30.0, 0.0))]);
+        assert_eq!(run(&ctx, &m, vec![moved(strip)]).2, None, "while dragging");
+        let up = run(&ctx, &m, vec![button(strip, false, false)]).2;
+        assert_eq!(up, None, "release frame");
+        assert!(run(&ctx, &m, vec![]).2.is_some());
+        // Not while an export is pending.
+        assert_eq!(
+            run_with(&ctx, &m, (false, false), vec![moved(strip)]).2,
+            None
+        );
+    }
+
+    #[test]
+    fn the_waterfall_scrolls_with_its_scroll_bar() {
+        // 100 streams of one frame each: 1600 points of rows.
+        let frames: Vec<(u64, u64, Option<u64>)> = (0..100).map(|i| (4 * i, 0, Some(10))).collect();
+        let m = multiplex(&frames);
+        let (ctx, f) = opened(&m);
+        let wf = waterfall(&f);
+        let first = pos2(f.x(500.0), wf.top() + ROW / 2.0);
+        let top = run(&ctx, &m, vec![moved(first)]).2.unwrap();
+        assert!(top.starts_with("stream 0\n"), "{top}");
+        // The bar runs down the right edge: drag it half way down.
+        let bar = pos2(wf.right() - 3.0, wf.top() + 10.0);
+        for events in [
+            vec![moved(bar), button(bar, true, false)],
+            vec![moved(bar + vec2(0.0, wf.height() / 4.0))],
+            vec![moved(bar + vec2(0.0, wf.height() / 2.0))],
+            vec![button(bar + vec2(0.0, wf.height() / 2.0), false, false)],
+            vec![],
+        ] {
+            run(&ctx, &m, events);
+        }
+        let later = run(&ctx, &m, vec![moved(first)]).2.unwrap();
+        assert!(!later.starts_with("stream 0\n"), "{later}");
+        // Dragging the bar is not a box zoom.
+        assert_eq!(range(&ctx), Some(opening(m.total)));
     }
 }
